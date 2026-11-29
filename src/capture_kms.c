@@ -41,6 +41,11 @@ struct wup_kms {
     EGLSurface surface;
     GLuint program, texture, fbo, color;
     GLuint yuv_program, yuv_fbo, yuv_color;
+    /* Cached scanout imports: the CRTC alternates between a small set of
+     * framebuffers; keeping one EGLImage+texture per fb_id avoids the
+     * per-frame import/destroy churn entirely. */
+    struct { uint32_t fb_id; EGLImageKHR image; GLuint tex; unsigned age; } slots[2];
+    unsigned slot_clock;
     int render_fd;
     struct gbm_device *render_gbm;
     PFNEGLCREATEIMAGEKHRPROC create_image;
@@ -69,7 +74,7 @@ static int connector_matches(const char *xname, const char *drmname) {
     return 0;
 }
 static int kms_prof = -1;
-static double kms_t_export, kms_t_egl, kms_t_draw, kms_t_read, kms_t_send, kms_t_recv;
+static double kms_t_export, kms_t_egl, kms_t_draw, kms_t_read, kms_t_send, kms_t_recv, kms_t_vbl, kms_t_parse;
 static unsigned kms_n;
 static double kms_now(void) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -113,7 +118,8 @@ static int export_frame(wup_kms_t *k,drmModeFB2 **fb,int prime[4],int *planes) {
     union {struct cmsghdr align;char bytes[CMSG_SPACE(4*sizeof(int))];} control={0};
     struct msghdr msg={0};msg.msg_iov=&iov;msg.msg_iovlen=1;msg.msg_control=control.bytes;msg.msg_controllen=sizeof control.bytes;
     ssize_t n=recvmsg(k->helper_sock,&msg,MSG_CMSG_CLOEXEC);
-    if(kms_prof>0){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);te=t.tv_sec+t.tv_nsec/1e9;kms_t_recv+=te-ts;}
+    if(kms_prof>0){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);te=t.tv_sec+t.tv_nsec/1e9;kms_t_recv+=te-ts;ts=te;}
+    double parse_beg = kms_prof>0 ? kms_now() : 0;
     int count=0;
     if(n>=0) for(struct cmsghdr *h=CMSG_FIRSTHDR(&msg);h;h=CMSG_NXTHDR(&msg,h)) {
         if(h->cmsg_level!=SOL_SOCKET || h->cmsg_type!=SCM_RIGHTS || h->cmsg_len<CMSG_LEN(0)) continue;
@@ -130,7 +136,9 @@ static int export_frame(wup_kms_t *k,drmModeFB2 **fb,int prime[4],int *planes) {
     (*fb)->fb_id=r.id;(*fb)->width=r.width;(*fb)->height=r.height;(*fb)->pixel_format=r.format;
     (*fb)->flags=r.flags;(*fb)->modifier=r.modifier;
     memcpy((*fb)->pitches,r.pitch,sizeof r.pitch);memcpy((*fb)->offsets,r.offset,sizeof r.offset);
-    k->fb_x=(int)r.x+k->x;k->fb_y=(int)r.y+k->y;*planes=count;return 0;
+    k->fb_x=(int)r.x+k->x;k->fb_y=(int)r.y+k->y;*planes=count;
+    if(kms_prof>0) kms_t_parse += kms_now() - parse_beg;
+    return 0;
 }
 static GLuint shader(GLenum kind,const char *source) {
     GLuint s=glCreateShader(kind); glShaderSource(s,1,&source,NULL); glCompileShader(s);
@@ -360,54 +368,80 @@ int wup_kms_cpu(wup_kms_t *k,const uint8_t **pixels,int *stride) {
 static void kms_prof_flush(void) {
     if (kms_prof <= 0) return;
     if (++kms_n % 120) return;
-    fprintf(stderr, "[capture] KMS prof n=%u export=%.1fms (send=%.1f recv=%.1f) egl=%.1fms draw=%.1fms read=%.1fms\n",
+    fprintf(stderr, "[capture] KMS prof n=%u export=%.1fms (send=%.1f recv=%.1f parse=%.1f vbl=%.1f) egl=%.1fms draw=%.1fms read=%.1fms\n",
             kms_n, kms_t_export * 1e3, kms_t_send * 1e3, kms_t_recv * 1e3,
+            kms_t_parse * 1e3, kms_t_vbl * 1e3,
             kms_t_egl * 1e3, kms_t_draw * 1e3, kms_t_read * 1e3);
-    kms_t_export = kms_t_egl = kms_t_draw = kms_t_read = kms_t_send = kms_t_recv = 0;
+    kms_t_export = kms_t_egl = kms_t_draw = kms_t_read = kms_t_send = kms_t_recv = kms_t_vbl = kms_t_parse = 0;
 }
 int wup_kms_egl(wup_kms_t *k,unsigned char *out,int x,int y,int w,int h) {
     if(!k||!k->gpu) return -1;
     if (kms_prof < 0) kms_prof = getenv("WUP_KMS_PROF") ? 1 : 0;
     double t0 = kms_now();
     wait_vblank(k);
+    if (kms_prof > 0) { kms_t_vbl += kms_now() - t0; t0 = kms_now(); }
     drmModeFB2 *fb=NULL;int prime[4], planes;
     if(export_frame(k,&fb,prime,&planes)) return -1;
     kms_t_export += kms_now() - t0; t0 = kms_now();
+    int ret=-1;
     if(!eglMakeCurrent(k->display,EGL_NO_SURFACE,EGL_NO_SURFACE,k->context)) {close_primes(prime);drmModeFreeFB2(fb);return egl_fail("make current for frame");}
     kms_t_egl += kms_now() - t0; t0 = kms_now();
     glBindFramebuffer(GL_FRAMEBUFFER,k->fbo);
-    EGLint attrs[48]={EGL_WIDTH,(EGLint)fb->width,EGL_HEIGHT,(EGLint)fb->height,
-        EGL_LINUX_DRM_FOURCC_EXT,(EGLint)fb->pixel_format};
-    int n=6, ret=-1;
-    static const EGLint fd_key[4]={EGL_DMA_BUF_PLANE0_FD_EXT,EGL_DMA_BUF_PLANE1_FD_EXT,EGL_DMA_BUF_PLANE2_FD_EXT,EGL_DMA_BUF_PLANE3_FD_EXT};
-    static const EGLint offset_key[4]={EGL_DMA_BUF_PLANE0_OFFSET_EXT,EGL_DMA_BUF_PLANE1_OFFSET_EXT,EGL_DMA_BUF_PLANE2_OFFSET_EXT,EGL_DMA_BUF_PLANE3_OFFSET_EXT};
-    static const EGLint pitch_key[4]={EGL_DMA_BUF_PLANE0_PITCH_EXT,EGL_DMA_BUF_PLANE1_PITCH_EXT,EGL_DMA_BUF_PLANE2_PITCH_EXT,EGL_DMA_BUF_PLANE3_PITCH_EXT};
-    static const EGLint lo_key[4]={EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT,EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT,EGL_DMA_BUF_PLANE2_MODIFIER_LO_EXT,EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT};
-    static const EGLint hi_key[4]={EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT,EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT,EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT,EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT};
-    int modified=(fb->flags & DRM_MODE_FB_MODIFIERS)!=0;
-    if (modified) {
-        const char *ext=eglQueryString(k->display,EGL_EXTENSIONS);
-        if (!ext || !strstr(ext,"EGL_EXT_image_dma_buf_import_modifiers")) goto done;
+    /* Cache lookup: same fb_id -> reuse the imported image and texture.
+     * Two slots cover the usual double-buffered scanout pair. */
+    int slot=-1, oldest=0;
+    for(int i=0;i<2;i++){
+        if(k->slots[i].fb_id==fb->fb_id && k->slots[i].image!=EGL_NO_IMAGE_KHR){slot=i;break;}
+        if(k->slots[i].image==EGL_NO_IMAGE_KHR && slot<0) slot=i;
+        if(k->slots[i].age<k->slots[oldest].age) oldest=i;
     }
-    for (int i=0; i<planes; i++) {
-        if (fb->offsets[i]>INT_MAX || fb->pitches[i]>INT_MAX) goto done;
-        attrs[n++]=fd_key[i]; attrs[n++]=prime[i];
-        attrs[n++]=offset_key[i]; attrs[n++]=(EGLint)fb->offsets[i];
-        attrs[n++]=pitch_key[i]; attrs[n++]=(EGLint)fb->pitches[i];
+    if(slot<0) slot=oldest;
+    EGLImageKHR image=EGL_NO_IMAGE_KHR;
+    if(k->slots[slot].fb_id!=fb->fb_id || k->slots[slot].image==EGL_NO_IMAGE_KHR) {
+        EGLint attrs[48]={EGL_WIDTH,(EGLint)fb->width,EGL_HEIGHT,(EGLint)fb->height,
+            EGL_LINUX_DRM_FOURCC_EXT,(EGLint)fb->pixel_format};
+        int n=6;
+        static const EGLint fd_key[4]={EGL_DMA_BUF_PLANE0_FD_EXT,EGL_DMA_BUF_PLANE1_FD_EXT,EGL_DMA_BUF_PLANE2_FD_EXT,EGL_DMA_BUF_PLANE3_FD_EXT};
+        static const EGLint offset_key[4]={EGL_DMA_BUF_PLANE0_OFFSET_EXT,EGL_DMA_BUF_PLANE1_OFFSET_EXT,EGL_DMA_BUF_PLANE2_OFFSET_EXT,EGL_DMA_BUF_PLANE3_OFFSET_EXT};
+        static const EGLint pitch_key[4]={EGL_DMA_BUF_PLANE0_PITCH_EXT,EGL_DMA_BUF_PLANE1_PITCH_EXT,EGL_DMA_BUF_PLANE2_PITCH_EXT,EGL_DMA_BUF_PLANE3_PITCH_EXT};
+        static const EGLint lo_key[4]={EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT,EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT,EGL_DMA_BUF_PLANE2_MODIFIER_LO_EXT,EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT};
+        static const EGLint hi_key[4]={EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT,EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT,EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT,EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT};
+        int modified=(fb->flags & DRM_MODE_FB_MODIFIERS)!=0;
         if (modified) {
-            attrs[n++]=lo_key[i]; attrs[n++]=(EGLint)(uint32_t)fb->modifier;
-            attrs[n++]=hi_key[i]; attrs[n++]=(EGLint)(uint32_t)(fb->modifier>>32);
+            const char *ext=eglQueryString(k->display,EGL_EXTENSIONS);
+            if (!ext || !strstr(ext,"EGL_EXT_image_dma_buf_import_modifiers")) goto done;
         }
+        for (int i=0; i<planes; i++) {
+            if (fb->offsets[i]>INT_MAX || fb->pitches[i]>INT_MAX) goto done;
+            attrs[n++]=fd_key[i]; attrs[n++]=prime[i];
+            attrs[n++]=offset_key[i]; attrs[n++]=(EGLint)fb->offsets[i];
+            attrs[n++]=pitch_key[i]; attrs[n++]=(EGLint)fb->pitches[i];
+            if (modified) {
+                attrs[n++]=lo_key[i]; attrs[n++]=(EGLint)(uint32_t)fb->modifier;
+                attrs[n++]=hi_key[i]; attrs[n++]=(EGLint)(uint32_t)(fb->modifier>>32);
+            }
+        }
+        attrs[n]=EGL_NONE;
+        image=k->create_image(k->display,EGL_NO_CONTEXT,EGL_LINUX_DMA_BUF_EXT,NULL,attrs);
+        if(image==EGL_NO_IMAGE_KHR) {
+            fprintf(stderr,"[capture] KMS EGL import error 0x%x (planes=%d)\n",(unsigned)eglGetError(),planes);
+            goto done;
+        }
+        /* Evict the slot's previous import, then bind the new image once. */
+        if(k->slots[slot].image!=EGL_NO_IMAGE_KHR)
+            k->destroy_image(k->display,k->slots[slot].image);
+        if(!k->slots[slot].tex) glGenTextures(1,&k->slots[slot].tex);
+        glBindTexture(GL_TEXTURE_2D,k->slots[slot].tex);
+        k->bind_image(GL_TEXTURE_2D,(GLeglImageOES)image);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        k->slots[slot].image=image;
+        k->slots[slot].fb_id=fb->fb_id;
     }
-    attrs[n]=EGL_NONE;
-    EGLImageKHR image=k->create_image(k->display,EGL_NO_CONTEXT,EGL_LINUX_DMA_BUF_EXT,NULL,attrs);
-    if(image==EGL_NO_IMAGE_KHR) {
-        fprintf(stderr,"[capture] KMS EGL import error 0x%x (planes=%d)\n",(unsigned)eglGetError(),planes);
-        goto done;
-    }
-    glBindTexture(GL_TEXTURE_2D,k->texture);k->bind_image(GL_TEXTURE_2D,(GLeglImageOES)image);
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    k->slots[slot].age=++k->slot_clock;
+    glBindTexture(GL_TEXTURE_2D,k->slots[slot].tex);
     glViewport(0,0,FW,FH);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
     glViewport(x,y,w,h);glUseProgram(k->program);
     float l=(float)k->fb_x/fb->width,r=(float)(k->fb_x+k->w)/fb->width,t=(float)k->fb_y/fb->height,b=(float)(k->fb_y+k->h)/fb->height;
@@ -431,9 +465,6 @@ int wup_kms_egl(wup_kms_t *k,unsigned char *out,int x,int y,int w,int h) {
     kms_t_read += kms_now() - t0;
     kms_prof_flush();
     ret=glGetError()==GL_NO_ERROR?0:-1;
-    /* Drop the imported scanout reference before next frame. */
-    glDeleteTextures(1,&k->texture);glGenTextures(1,&k->texture);
-    k->destroy_image(k->display,image);
 done:
     close_primes(prime);drmModeFreeFB2(fb);
     eglMakeCurrent(k->display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
@@ -444,6 +475,11 @@ void wup_kms_close(wup_kms_t *k) {
     wup_kms_release(k);
     if(k->display!=EGL_NO_DISPLAY) {
         if(k->context!=EGL_NO_CONTEXT&&eglMakeCurrent(k->display,EGL_NO_SURFACE,EGL_NO_SURFACE,k->context)) {
+            for(int i=0;i<2;i++) {
+                if(k->slots[i].image!=EGL_NO_IMAGE_KHR)
+                    k->destroy_image(k->display,k->slots[i].image);
+                if(k->slots[i].tex)glDeleteTextures(1,&k->slots[i].tex);
+            }
             if(k->texture)glDeleteTextures(1,&k->texture);
             if(k->fbo)glDeleteFramebuffers(1,&k->fbo);
             if(k->color)glDeleteTextures(1,&k->color);

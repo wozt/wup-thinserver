@@ -167,6 +167,10 @@ for i in $(seq 1 100); do
     sleep 0.2
 done
 
+# Keep the scanout alive: Xorg's default DPMS blanks the CRTC after 10 min,
+# which leaves KMS capture with no framebuffer to read (buffer_id=0).
+xset -dpms s off s noblank >/dev/null 2>&1 || true
+
 # Desktop readability tweaks for the 854x480 GamePad view.
 xfconf-query -c xfce4-desktop -p /desktop-icons/style 2>/dev/null && \
     xfconf-query -c xfce4-desktop -p /desktop-icons/style -s 1 || true

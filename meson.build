@@ -85,7 +85,7 @@ endif
 executable('wup-kms-helper',
   'src/kms_helper.c',
   include_directories: [include_directories('src')],
-  dependencies: [drm],
+  dependencies: [drm, threads],
   install: true,
   install_dir: get_option('libexecdir') / 'wupstreamd')
 
