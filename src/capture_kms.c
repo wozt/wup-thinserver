@@ -74,6 +74,7 @@ static int connector_matches(const char *xname, const char *drmname) {
     return 0;
 }
 static int kms_prof = -1;
+static int kms_vblank = -1;
 static double kms_t_export, kms_t_egl, kms_t_draw, kms_t_read, kms_t_send, kms_t_recv, kms_t_vbl, kms_t_parse;
 static unsigned kms_n;
 static double kms_now(void) {
@@ -334,6 +335,16 @@ static void wait_vblank(wup_kms_t *k) {
     vb.request.sequence=1;
     drmWaitVBlank(k->fd,&vb);
 }
+static int vblank_enabled(void) {
+    if (kms_vblank < 0) {
+        const char *value = getenv("WUP_KMS_VBLANK");
+        kms_vblank = !value || strcmp(value, "0") != 0;
+        fprintf(stderr, "[capture] KMS vblank wait %s (WUP_KMS_VBLANK=%s)\n",
+                kms_vblank ? "enabled" : "disabled",
+                value ? value : "default");
+    }
+    return kms_vblank;
+}
 void wup_kms_release(wup_kms_t *k) {
     if(!k||!k->bo) return;
     if(k->map) gbm_bo_unmap(k->bo,k->map);
@@ -368,17 +379,18 @@ int wup_kms_cpu(wup_kms_t *k,const uint8_t **pixels,int *stride) {
 static void kms_prof_flush(void) {
     if (kms_prof <= 0) return;
     if (++kms_n % 120) return;
-    fprintf(stderr, "[capture] KMS prof n=%u export=%.1fms (send=%.1f recv=%.1f parse=%.1f vbl=%.1f) egl=%.1fms draw=%.1fms read=%.1fms\n",
-            kms_n, kms_t_export * 1e3, kms_t_send * 1e3, kms_t_recv * 1e3,
-            kms_t_parse * 1e3, kms_t_vbl * 1e3,
-            kms_t_egl * 1e3, kms_t_draw * 1e3, kms_t_read * 1e3);
+    const double scale = 1000.0 / 120.0;
+    fprintf(stderr, "[capture] KMS prof n=%u avg/frame export=%.3fms (send=%.3f recv=%.3f parse=%.3f vblank=%.3f) egl=%.3fms draw=%.3fms read=%.3fms\n",
+            kms_n, kms_t_export * scale, kms_t_send * scale,
+            kms_t_recv * scale, kms_t_parse * scale, kms_t_vbl * scale,
+            kms_t_egl * scale, kms_t_draw * scale, kms_t_read * scale);
     kms_t_export = kms_t_egl = kms_t_draw = kms_t_read = kms_t_send = kms_t_recv = kms_t_vbl = kms_t_parse = 0;
 }
 int wup_kms_egl(wup_kms_t *k,unsigned char *out,int x,int y,int w,int h) {
     if(!k||!k->gpu) return -1;
     if (kms_prof < 0) kms_prof = getenv("WUP_KMS_PROF") ? 1 : 0;
     double t0 = kms_now();
-    wait_vblank(k);
+    if (vblank_enabled()) wait_vblank(k);
     if (kms_prof > 0) { kms_t_vbl += kms_now() - t0; t0 = kms_now(); }
     drmModeFB2 *fb=NULL;int prime[4], planes;
     if(export_frame(k,&fb,prime,&planes)) return -1;

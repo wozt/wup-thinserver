@@ -92,6 +92,37 @@ int wupstream_frame_i420(wupstream *w, const uint8_t *pixels) {
             path.write_text(text.replace(anchor, addition + anchor, 1))
 
 
+def extend_decoder_cushion_tuning(source):
+    """Make the GamePad decoder cushion tunable for physical V2 tests.
+
+    The upstream default remains two repeated frames after every keyframe.
+    WUPSTREAM_CUSHION=0..7 permits controlled tests without carrying a
+    separate libwupstream checkout or changing production behavior.
+    """
+    code = source / "host/wupstream.c"
+    text = code.read_text()
+    old = "#define CUSHION 2"
+    new = """#define CUSHION_DEFAULT 2
+static int decoder_cushion(void) {
+    static int value = -1;
+    if (value < 0) {
+        const char *setting = getenv(\"WUPSTREAM_CUSHION\");
+        value = setting ? atoi(setting) : CUSHION_DEFAULT;
+        if (value < 0) value = 0;
+        if (value > 7) value = 7;
+        if (setting) fprintf(stderr, \"wupstream: decoder cushion %d frame(s)\\n\", value);
+    }
+    return value;
+}"""
+    if new not in text:
+        if text.count(old) != 1:
+            raise RuntimeError(f"Unexpected decoder cushion definition: {code}")
+        text = text.replace(old, new, 1)
+    text = text.replace("w->wait_prev > CUSHION", "w->wait_prev > decoder_cushion()")
+    text = text.replace("w->extra = CUSHION", "w->extra = decoder_cushion()")
+    code.write_text(text)
+
+
 def extend_brightness_commands(source):
     code = source / "host/wupstream.c"
     old = "w->light = level < 1 ? 0x40 : level | (keep ? 0x80 : 0);"
@@ -400,20 +431,6 @@ wupstream *wupstream_open_port(const char *ip, int port, const char *bind_addr,
         else:
             raise RuntimeError(f"Unexpected pinned source: {code}")
 
-    # Never let a slow or vanished peer stall the whole stream loop on
-    # transmit: UDP sendto blocks once the socket buffer fills, starving
-    # pump() and the input watchdog (observed: session stuck "streaming"
-    # forever, Recv-Q growing, new beacons ignored). Dropping is safe —
-    # video fragments are NACK-recovered and 'I' reports are redundant.
-    put_old = ("static void put(wupstream *w, const void *d, int n) { "
-               "sendto(w->sock, (const char *)d, n, 0, "
-               "(struct sockaddr *)&w->pad, sizeof w->pad); }")
-    put_new = put_old.replace(", n, 0,", ", n, MSG_DONTWAIT,")
-    if put_new not in text:
-        if text.count(put_old) != 1:
-            raise RuntimeError(f"Unexpected pinned source: {code}")
-        text = text.replace(put_old, put_new, 1)
-
     code.write_text(text)
 
 
@@ -432,6 +449,7 @@ def main(argv):
     source = out_lib.parent / "_wupstream_source"
     prepare_source(source)
     extend_i420(source)
+    extend_decoder_cushion_tuning(source)
     extend_brightness_commands(source)
     extend_camera_switch(source)
     extend_control_packets(source)

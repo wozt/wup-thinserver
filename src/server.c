@@ -652,6 +652,11 @@ static void *server_thread(void *arg) {
                     .capture_errors = capture_errors,
                     .valid = 1
                 };
+                if (getenv("WUP_METRICS_LOG"))
+                    fprintf(stderr, "[metrics] fps=%.2f fresh=%.2f captured=%.2f repeated=%u dropped=%u capture=%.3fms frame=%.3fms errors=%u\n",
+                            m.fps, m.fresh_fps, m.captured_fps, m.repeated,
+                            m.dropped, m.capture_ms, m.frame_call_ms,
+                            m.capture_errors);
                 pthread_mutex_lock(&srv->mtx);
                 srv->metrics = m;
                 pthread_mutex_unlock(&srv->mtx);
