@@ -123,7 +123,7 @@ static void apply_quality_env(const settings_t *s) {
     char x264[192] = "";
     if (s->low_latency) {
         if (is_raspberry_pi())
-            snprintf(x264, sizeof x264, "bframes=0:rc-lookahead=0:sync-lookahead=0:sliced-threads=0:threads=4:subme=1:aq-mode=0");
+            snprintf(x264, sizeof x264, "bframes=0:rc-lookahead=0:sync-lookahead=0:sliced-threads=0:threads=4");
         else
             snprintf(x264, sizeof x264, "bframes=0:rc-lookahead=0:sync-lookahead=0:sliced-threads=1");
     }
