@@ -23,9 +23,11 @@
 #                       wup/wup with sudo; root password is also `wup`)
 #   --prebuilt DIR      install from a staged usr/local tree instead of
 #                       compiling (used by image builders)
-#   --skip-packages     packages are already installed by the image builder;
-#                       valid only together with --prebuilt
+#   --skip-packages     packages are already installed; valid only
+#                       together with --prebuilt
 #   --no-start          install everything but do not enable/start the unit
+#                       (on graphical.target installs the session autostart
+#                       entry is still installed)
 #   --uninstall         remove the installation (keeps /home/wup by default)
 #   --remove-user       with --uninstall: also delete the wup account
 set -euo pipefail
@@ -162,7 +164,7 @@ fi
 # ---------- KMS capture helper ---------------------------------------------------------
 # wup-kms-helper exports the DRM scanout as DMA-BUFs for capture_backend 2/3.
 # It runs as the desktop user, so it needs cap_sys_admin to read framebuffers
-# it does not own. setcap lives in libcap2-bin (desktop-kms.txt on Pi images).
+# it does not own. setcap lives in libcap2-bin (runtime.txt dependency).
 KMS_HELPER=/usr/local/libexec/wupstreamd/wup-kms-helper
 if [ -f "$KMS_HELPER" ] && command -v setcap >/dev/null 2>&1; then
     setcap cap_sys_admin=ep "$KMS_HELPER" \
@@ -194,6 +196,13 @@ fi
 
 # ---------- systemd ---------------------------------------------------------------------
 install -m 644 "$UNIT_SRC" "$UNIT_DST"
+# Desktop installs stream the user's own graphical session via XDG autostart
+# (X11 only) instead of the headless Xvfb appliance.
+if [ "$(systemctl get-default 2>/dev/null)" = "graphical.target" ]; then
+    install -D -m 644 "$ROOT/packaging/xdg/wup-thinserver.desktop" \
+        /etc/xdg/autostart/wup-thinserver.desktop
+    log "graphical session detected: daemon will autostart in the user session"
+fi
 mkdir -p "$DROPIN_DIR"
 {
     echo "# managed by scripts/install-native.sh — do not edit"
@@ -204,12 +213,20 @@ mkdir -p "$DROPIN_DIR"
     echo "Environment=WUP_THIN_CONFIG=${WUP_CONFIG}"
 } > "$DROPIN"
 chmod 644 "$DROPIN"
-if [ "$NO_START" = 0 ]; then
+GRAPHICAL=0
+[ "$(systemctl get-default 2>/dev/null)" = "graphical.target" ] && GRAPHICAL=1
+if [ "$NO_START" = 0 ] && [ "$GRAPHICAL" = 0 ]; then
     systemctl daemon-reload
     systemctl enable --now wup-thinserver.service
     log "wup-thinserver.service enabled and started"
+elif [ "$GRAPHICAL" = 1 ]; then
+    # Headless unit stays installed but disabled: the daemon autostarts in
+    # the graphical user session via /etc/xdg/autostart instead.
+    systemctl daemon-reload
+    systemctl disable wup-thinserver.service 2>/dev/null || true
+    log "graphical session detected: unit disabled, session autostart installed"
 else
-    # Image-builder chroots have no running systemd manager. `enable` only
+    # Offline/chroot installs have no running systemd manager. `enable` only
     # creates the wanted symlink and is therefore safe offline; daemon-reload
     # and start belong to the first real boot.
     systemctl enable wup-thinserver.service
@@ -222,5 +239,9 @@ if [ -n "$HOSTNAME" ]; then
     log "hostname set to $HOSTNAME"
 fi
 
-log "done. The streamed desktop starts at boot on display :99 (virtual)."
+if [ "$GRAPHICAL" = 1 ]; then
+    log "done. ThinServer will stream the graphical session at next login (X11 session required)."
+else
+    log "done. The streamed desktop starts at boot on display :99 (virtual)."
+fi
 log "Admin: systemctl status wup-thinserver.service ; journalctl -u wup-thinserver -f"

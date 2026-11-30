@@ -23,3 +23,5 @@ libdrm2
 libgbm1
 libegl1
 libgles2
+# setcap for the KMS capture helper (cap_sys_admin=ep)
+libcap2-bin

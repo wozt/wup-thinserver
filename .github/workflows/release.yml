@@ -2,9 +2,8 @@ name: release
 
 # Builds every release artifact on push to main and publishes the next
 # incremental vX.Y.Z.N GitHub release (see tools/publish_release.py for
-# versioning and retention). Personal Wi-Fi credentials are NEVER used here:
-# Pi images ship without baked Wi-Fi and rely on wup-firstboot.conf /
-# Raspberry Pi Imager cloud-init customization (see release/README.md).
+# versioning and retention). Artifacts: native zip/.deb/AppImage (amd64 +
+# arm64), multi-arch Docker image, docker-compose bundle.
 
 on:
   push:
@@ -37,8 +36,6 @@ jobs:
     outputs:
       native: ${{ steps.diff.outputs.native }}
       docker: ${{ steps.diff.outputs.docker }}
-      pi_debian: ${{ steps.diff.outputs.pi_debian }}
-      pi_pios: ${{ steps.diff.outputs.pi_pios }}
       prev_tag: ${{ steps.diff.outputs.prev_tag }}
     steps:
       - uses: actions/checkout@v7
@@ -55,10 +52,10 @@ jobs:
           PREV="$(gh release list --limit 1 --json tagName -q '.[0].tagName' 2>/dev/null || true)"
           echo "prev_tag=$PREV" >> "$GITHUB_OUTPUT"
 
-          native=false; docker=false; pi_debian=false; pi_pios=false
+          native=false; docker=false
           if [ -z "$PREV" ]; then
             # No previous release: build everything once.
-            native=docker=pi_debian=pi_pios=true
+            native=docker=true
             BASE="$(git rev-parse HEAD~1 2>/dev/null || git hash-object -t tree /dev/null)"
           else
             BASE="$(git rev-parse "$PREV^{commit}" 2>/dev/null || git rev-parse HEAD~1)"
@@ -69,7 +66,7 @@ jobs:
           while IFS= read -r f; do
             case "$f" in
               # Packaging scripts shape the native zip/deb/AppImage bits
-              # only — the docker image and Pi images don't use them.
+              # only — the docker image doesn't use them.
               scripts/package-*.sh)
                 native=true ;;
               # Everything that lands in the installed payload: the daemon
@@ -79,25 +76,20 @@ jobs:
               scripts/migrate-settings.py|scripts/wup-set-password.sh|\
               scripts/gamepad-devd.sh|scripts/prepare-native-camera.sh|\
               scripts/install-native.sh|scripts/build-arm64.sh|scripts/build-native-arm64.sh)
-                native=true; docker=true; pi_debian=true; pi_pios=true ;;
+                native=true; docker=true ;;
               docker/*)
                 docker=true ;;
-              images/raspberry-pi/*|scripts/build-rpi-image.sh)
-                pi_debian=true ;;
-              images/raspios/*|scripts/build-pios-image.sh)
-                pi_pios=true ;;
               *) ;;   # docs, tests, release/, tools/, workflow: no rebuild
             esac
           done < /tmp/changed.txt
 
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            native=docker=pi_debian=pi_pios=true
+            native=docker=true
           fi
           {
             echo "native=$native"; echo "docker=$docker"
-            echo "pi_debian=$pi_debian"; echo "pi_pios=$pi_pios"
           } >> "$GITHUB_OUTPUT"
-          echo "rebuild: native=$native docker=$docker pi_debian=$pi_debian pi_pios=$pi_pios"
+          echo "rebuild: native=$native docker=$docker"
 
   # ------------------------------------------------------------------
   # Native Linux artifacts: zip bundle, .deb, AppImage — one job per arch,
@@ -203,111 +195,17 @@ jobs:
           cache-to: type=gha,mode=max
 
   # ------------------------------------------------------------------
-  # Debian 13 Pi images (rpi-image-gen), built natively on arm64 runners
-  # inside a privileged Debian container (mount namespaces required).
-  # ------------------------------------------------------------------
-  pi-debian:
-    name: pi-debian-$PROFILE
-    needs: detect
-    if: needs.detect.outputs.pi_debian == 'true' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04-arm
-    strategy:
-      fail-fast: false
-      matrix:
-        profile: [pi4, zero2w]
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Build ${{ matrix.profile }} image
-        env:
-          PROFILE: ${{ matrix.profile }}
-        run: |
-          docker run --rm --privileged \
-            --platform linux/arm64 \
-            -v "$GITHUB_WORKSPACE:/src" -w /src \
-            -e DEBIAN_FRONTEND=noninteractive -e PROFILE \
-            debian:trixie bash -euo pipefail -c '
-              apt-get update -qq
-              apt-get install -y -qq $(grep -v "^#" provisioning/packages/build.txt | grep -v "^$") \
-                git curl ca-certificates \
-                qemu-user qemu-user-static binfmt-support
-              git clone --depth 1 --branch v2.8.0 \
-                https://github.com/raspberrypi/rpi-image-gen.git \
-                build/rpi-image-gen/source
-              bash build/rpi-image-gen/source/install_deps.sh
-              export PATH="/usr/sbin:/sbin:$PATH"
-              scripts/build-rpi-image.sh "$PROFILE"
-            '
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: pi-debian-${{ matrix.profile }}
-          path: |
-            build/images/wup-thinserver-${{ matrix.profile }}-arm64.img.xz
-            build/images/wup-thinserver-${{ matrix.profile }}-arm64.img.xz.sha256
-          if-no-files-found: error
-
-  # ------------------------------------------------------------------
-  # Raspberry Pi OS (Trixie) images (pi-gen), same privileged container.
-  # ------------------------------------------------------------------
-  pi-pios:
-    name: pi-pios-$PROFILE
-    needs: detect
-    if: needs.detect.outputs.pi_pios == 'true' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04-arm
-    strategy:
-      fail-fast: false
-      matrix:
-        profile: [pi4, zero2w]
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Free disk space for pi-gen work dirs
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android \
-            /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
-          df -h /
-
-      - name: Build ${{ matrix.profile }} Raspberry Pi OS image
-        env:
-          PROFILE: ${{ matrix.profile }}
-        run: |
-          docker run --rm --privileged \
-            --platform linux/arm64 \
-            -v "$GITHUB_WORKSPACE:/src" -w /src \
-            -e DEBIAN_FRONTEND=noninteractive -e PROFILE \
-            debian:trixie bash -euo pipefail -c '
-              apt-get update -qq
-              apt-get install -y -qq $(grep -v "^#" provisioning/packages/build.txt | grep -v "^$") \
-                quilt parted debootstrap zerofree zip dosfstools e2fsprogs \
-                libcap2-bin rsync xz-utils curl xxd file kmod bc gpg pigz \
-                arch-test qemu-user qemu-user-static git ca-certificates
-              export PATH="/usr/sbin:/sbin:$PATH"
-              scripts/build-pios-image.sh "$PROFILE"
-            '
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: pi-pios-${{ matrix.profile }}
-          path: |
-            build/images/wup-thinserver-pios-${{ matrix.profile }}-arm64.img.xz
-            build/images/wup-thinserver-pios-${{ matrix.profile }}-arm64.img.xz.sha256
-          if-no-files-found: error
-
-  # ------------------------------------------------------------------
   # Release: alias the docker tag, render the compose file, publish.
   # ------------------------------------------------------------------
   release:
     name: publish-release
-    needs: [detect, native, docker, pi-debian, pi-pios]
+    needs: [detect, native, docker]
     # Skipped build jobs report 'skipped', which is fine; a real failure or
     # a cancellation must not publish an incomplete release.
     if: >-
       always() && needs.detect.result == 'success' &&
       needs.native.result != 'failure' && needs.native.result != 'cancelled' &&
-      needs.docker.result != 'failure' && needs.docker.result != 'cancelled' &&
-      needs['pi-debian'].result != 'failure' && needs['pi-debian'].result != 'cancelled' &&
-      needs['pi-pios'].result != 'failure' && needs['pi-pios'].result != 'cancelled'
+      needs.docker.result != 'failure' && needs.docker.result != 'cancelled'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -320,8 +218,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NATIVE: ${{ needs.detect.outputs.native }}
           DOCKER: ${{ needs.detect.outputs.docker }}
-          PI_DEBIAN: ${{ needs.detect.outputs.pi_debian }}
-          PI_PIOS: ${{ needs.detect.outputs.pi_pios }}
           PREV_TAG: ${{ needs.detect.outputs.prev_tag }}
         run: |
           set -euo pipefail
@@ -340,11 +236,6 @@ jobs:
               -p 'wup-thinserver_*_amd64.deb' -p 'wup-thinserver_*_arm64.deb'
               -p 'wup-thinserver-*-amd64.zip' -p 'wup-thinserver-*-amd64.AppImage'
               -p 'wup-thinserver-*-arm64.zip' -p 'wup-thinserver-*-arm64.AppImage')
-            if [ "$PI_DEBIAN" != "true" ] || [ "$PI_PIOS" != "true" ]; then
-              # img names carry no version: fetch all, cp -n keeps the fresh
-              # ones for whichever Pi family was actually rebuilt.
-              pats+=( -p 'wup-thinserver-*-arm64.img.xz' )
-            fi
             if [ "${#pats[@]}" -gt 0 ]; then
               gh release download "$PREV_TAG" "${pats[@]}" -D prev --clobber
             fi

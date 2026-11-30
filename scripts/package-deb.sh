@@ -2,11 +2,12 @@
 # package-deb.sh — build wup-thinserver_<version>_<arch>.deb.
 #
 # The package ships the staged /usr/local tree (daemon + GTK Settings app +
-# session helpers), the systemd unit and a postinst that performs the same
-# first-install steps as scripts/install-native.sh: wup account, baseline
-# passwords, settings file and service enable. APT dependencies are
-# declared from provisioning/packages/*.txt so `apt install ./file.deb`
-# pulls the whole desktop session.
+# session helpers), the systemd unit, an XDG autostart entry that runs the
+# daemon inside the user's existing graphical session, and a postinst that
+# performs the same first-install steps as scripts/install-native.sh: wup
+# account, baseline passwords, settings file and service enable. APT
+# dependencies are declared from provisioning/packages/*.txt so
+# `apt install ./file.deb` pulls the whole desktop session.
 #
 # Reuses the staged trees produced by package-native.sh / build-arm64.sh:
 #   amd64 -> build-native-amd64/install-root
@@ -50,6 +51,8 @@ mkdir -p "$DEBIAN" "$PKGROOT/usr/lib/systemd/system" \
 cp -a "$STAGE/usr/local" "$PKGROOT/usr/"
 install -m 644 "$ROOT/packaging/systemd/wup-thinserver.service" \
     "$PKGROOT/usr/lib/systemd/system/wup-thinserver.service"
+install -D -m 644 "$ROOT/packaging/xdg/wup-thinserver.desktop" \
+    "$PKGROOT/etc/xdg/autostart/wup-thinserver.desktop"
 
 # Depends straight from the shared package lists (no -dev packages: those
 # are build-time only and already absent from runtime.txt/desktop.txt).
@@ -67,10 +70,11 @@ Priority: optional
 Architecture: $ARCH
 Depends: $DEPS
 Maintainer: WUP ThinServer <noreply@localhost>
-Description: Headless streamed desktop appliance for the Wii U GamePad
- WUP ThinServer runs a virtual XFCE desktop (Xvfb), a PulseAudio null sink,
- Onboard and the wup-thinserver streaming daemon as an unprivileged user.
- No physical display or login manager is required.
+Description: Streamed desktop for the Wii U GamePad
+ WUP ThinServer streams a Linux desktop to the Wii U GamePad in H.264.
+ On a desktop system it attaches to the user's existing graphical session
+ (XDG autostart, X11 only); on a headless system the wup-thinserver.service
+ unit runs a private Xvfb + XFCE appliance as the unprivileged wup user.
 EOF
 
 cat > "$DEBIAN/postinst" <<'EOF'
@@ -91,9 +95,16 @@ case "$1" in
         chmod 700 /tmp/pulse-runtime /tmp/xdg-runtime
         chown wup:wup /tmp/pulse-runtime /tmp/xdg-runtime 2>/dev/null || true
         systemctl daemon-reload 2>/dev/null || true
-        systemctl enable wup-thinserver.service 2>/dev/null || true
-        if [ -d /run/systemd/system ]; then
-            systemctl start wup-thinserver.service 2>/dev/null || true
+        # Desktop installs (graphical.target, e.g. Raspberry Pi OS Desktop)
+        # stream the user's own session via the XDG autostart entry instead
+        # of the headless Xvfb appliance — don't auto-start the unit there.
+        if [ "$(systemctl get-default 2>/dev/null)" = "graphical.target" ]; then
+            systemctl disable wup-thinserver.service 2>/dev/null || true
+        else
+            systemctl enable wup-thinserver.service 2>/dev/null || true
+            if [ -d /run/systemd/system ]; then
+                systemctl start wup-thinserver.service 2>/dev/null || true
+            fi
         fi
         ;;
 esac

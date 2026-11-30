@@ -64,6 +64,5 @@ qemu-aarch64-static /lib/ld-linux-aarch64.so.1 \
 ```
 
 Output binaries are plain `ELF aarch64` executables; verify with
-`file build-arm64/wup-thinserver`. The QEMU image builder
-(`scripts/build-qemu-image.sh`) reuses this cross-build to produce the
-appliance payload.
+`file build-arm64/wup-thinserver`. This cross-build also produces the
+arm64 payload used by `scripts/package-native.sh` / `scripts/package-deb.sh`.

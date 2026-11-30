@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=WUP ThinServer
+Comment=Stream this desktop to the Wii U GamePad
+# Runs the streaming daemon inside the user's existing graphical session:
+# it captures the session's own X11 display (no Xvfb, no second desktop).
+# Requires an X11 session — see docs/INSTALLATION.md (Wayland note).
+Exec=/usr/local/bin/wup-thinserver
+Icon=wup-thinserver-settings
+Terminal=false
+X-GNOME-Autostart-enabled=true

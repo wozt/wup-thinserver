@@ -1,12 +1,12 @@
 # Installation & deployment
 
-Three deployment profiles share the same provisioning:
+Deployment profiles sharing the same daemon and session helpers:
 
 | Profile | Method | Status |
 |---|---|---|
-| AMD64 Docker | `docker compose up -d` | primary, in progress |
-| Debian / Raspberry Pi OS native | `scripts/install-native.sh` (planned) | planned |
-| Raspberry Pi images | generated from the same provisioning | planned |
+| AMD64/ARM64 Docker | `docker compose up -d` | primary |
+| Debian-family native (.deb / zip) | `apt install` / `scripts/install-native.sh` | supported |
+| Raspberry Pi OS Desktop (arm64 .deb) | `apt install` + X11 session | supported |
 
 ## Docker (primary)
 
@@ -42,8 +42,8 @@ desktop-user shell, `-u root` for administration.
   `.env`. The host machine's hostname is untouched.
 - The desktop user is **`wup`** with home `/home/wup` (persistent volume).
 - Baseline appliance accounts: **`wup`/`wup`** (member of `sudo`) and
-  **`root`/`wup`**. This applies to every image — Docker, QEMU and the Pi
-  builds — so a fresh device is console-accessible out of the box.
+  **`root`/`wup`**. This applies to every deployment — Docker and native
+  installs — so a fresh device is console-accessible out of the box.
   Override per deployment with `WUP_PASSWORD` / `WUP_PASSWORD_HASH` /
   `WUP_ROOT_PASSWORD` / `WUP_SUDO=0`.
 
@@ -225,43 +225,91 @@ ffmpeg -f x11grab -video_size 1280x720 -i :99 -frames:v 1 /tmp/shot.png
 
 `x11vnc` can be added for interactive debugging (not installed by default).
 
-## Native installation (Debian 13 AMD64/ARM64)
+## Native installation (Debian 13 family, amd64/arm64)
+
+Two artifacts, same installer:
+
+- **`.deb`** — `sudo apt install ./wup-thinserver_<ver>_<arch>.deb`
+- **zip bundle** — `unzip` then `sudo ./install.sh`
+  (`scripts/package-native.sh` / `scripts/install-native.sh --prebuilt`)
 
 `scripts/install-native.sh` performs an idempotent native install:
 
-- builds and installs `wup-thinserver`, `wup-thinserver-settings`,
+- installs `wup-thinserver`, `wup-thinserver-settings`,
   `wup-thin-entrypoint` and helper scripts into `/usr/local`,
 - creates the dedicated unprivileged `wup` user (home `/home/wup`),
 - installs the same package set and desktop provisioning used by the
   Docker image (`provisioning/packages/*.txt`,
   `provisioning/session/entrypoint.sh`),
-- installs and enables `packaging/systemd/wup-thinserver.service`,
+- installs `packaging/systemd/wup-thinserver.service`,
 - adds a desktop launcher/icon,
-- never touches the host user's existing desktop or X session.
+- never touches the host user's existing desktop or X session settings.
 
 Baseline accounts are `wup`/`wup` (sudo member) and `root`/`wup`; pass
 `--password` to set a different password for `wup` interactively.
 
-The desktop starts automatically at boot on a virtual display — no
-monitor, display manager or login is required. Run it on a dedicated
-appliance or inside a VM; do not install it over an active workstation
-desktop you still use.
+### Two run modes (auto-detected)
+
+The installer picks the mode from `systemctl get-default`:
+
+**Desktop mode — `graphical.target`** (e.g. Raspberry Pi OS Desktop,
+regular Debian desktop):
+
+- `/etc/xdg/autostart/wup-thinserver.desktop` is installed: at login the
+  daemon starts **inside the user's graphical session** and streams *that*
+  screen — the session's own apps, panel, wallpaper. No Xvfb, no XFCE
+  stack, no second desktop.
+- `wup-thinserver.service` (the headless appliance) is installed but
+  **disabled** so the two never fight over the UDP port.
+- The daemon reads `~/.config/wup-thinserver/settings.json` of the
+  *logged-in user*; defaults apply when absent. Configure with
+  `wup-thinserver-settings` (applications menu) or by editing the file.
+- The capture backends are the same as everywhere: X11 MIT-SHM /
+  GetImage, KMS CPU, KMS EGL (`capture_backend` in settings).
+
+**Headless mode — `multi-user.target`** (server, VM, appliance):
+
+- `wup-thinserver.service` is enabled and started at boot: Xvfb + XFCE +
+  PulseAudio null sink + Onboard + the streaming daemon, all as the
+  unprivileged `wup` user. No monitor or login manager required.
 
 ```sh
-sudo ./scripts/install-native.sh          # defaults
-sudo ./scripts/install-native.sh --help   # all options
-sudo ./scripts/install-native.sh --uninstall
+sudo ./install.sh                 # or: sudo apt install ./wup-thinserver_*.deb
+sudo ./install.sh --help          # all options (--desktop, --port, --password, ...)
+sudo ./install.sh --uninstall     # remove (keeps /home/wup unless --remove-user)
 ```
 
-Tunables: desktop resolution (`DESKTOP_WIDTH`/`DESKTOP_HEIGHT`),
-listening port/address, keyboard layout, locale, optional virtual
+Tunables: desktop resolution (`DESKTOP_WIDTH`/`DESKTOP_HEIGHT`, headless
+mode), listening port/address, keyboard layout, locale, optional virtual
 gamepad, persistent settings path. See docs/CONFIGURATION.md.
 
-## QEMU ARM64 appliance
+### Raspberry Pi OS Desktop (arm64)
 
-See [docs/QEMU.md](QEMU.md) — reproducible Debian 13 ARM64 cloud image
-with the same native provisioning, launched headless with UDP
-forwarding (`host:5080 -> guest:50001`) and an admin SSH forward.
+The ARM64 `.deb` installs on Raspberry Pi OS Desktop 64-bit the same way:
+
+```sh
+sudo apt install ./wup-thinserver_<ver>_arm64.deb
+```
+
+Then **log in with an X11 session**: at the login screen choose the
+session named "Raspberry Pi X11" (Pi OS Bookworm/Trixie defaults to a
+Wayland session — labwc — which ThinServer does **not** support).
+
+**X11 vs Wayland — read this:**
+
+- ThinServer captures an X11 display (`DISPLAY`) or the DRM/KMS scanout.
+  On Wayland there is no X11 root window to grab: XWayland only exposes
+  the X11 *client* windows, not the desktop, panel or wallpaper, so
+  streaming would show a broken/partial image.
+- On the X11 session everything works: desktop attach via autostart, and
+  for better performance `capture_backend=3` (KMS EGL on the vc4/V3D GPU)
+  can be enabled in settings — the KMS helper is installed with
+  `cap_sys_admin=ep` by the package (`libcap2-bin` is a declared
+  dependency).
+- Do **not** let ThinServer modify the system's graphics or network
+  configuration — it doesn't. The KMS helpers (`wup-xorg.service`,
+  `xorg.conf.headless`, `wup-display-mode`) ship for the headless-appliance
+  path and are only used when you opt into `WUP_SESSION=kms` yourself.
 
 ## Security notes
 

@@ -1,20 +1,15 @@
 # WUP ThinServer — Installation
 
-WUP ThinServer is a headless streamed-desktop appliance for the Wii U
-GamePad ThinClient: one service owns a virtual XFCE desktop (Xvfb), a
-PulseAudio null sink, Onboard and the streaming daemon — no physical
-display or login manager required.
+WUP ThinServer streams a Linux desktop to the Wii U GamePad ThinClient in
+H.264/UDP. It runs either as a headless appliance (its own virtual XFCE
+desktop) or attached to an existing graphical session.
 
 Pick the artifact that matches your target:
 
 | Artifact | Target | Contents |
 |---|---|---|
-| `wup-thinserver-pi4-arm64.img.xz` | Raspberry Pi 4 SD card | Debian 13 appliance, headless |
-| `wup-thinserver-zero2w-arm64.img.xz` | Raspberry Pi Zero 2 W | Reduced 512 MiB Debian 13 appliance |
-| `wup-thinserver-pios-pi4-arm64.img.xz` | Raspberry Pi 4 SD card | Raspberry Pi OS (Trixie) appliance |
-| `wup-thinserver-pios-zero2w-arm64.img.xz` | Raspberry Pi Zero 2 W | Raspberry Pi OS (Trixie) appliance |
-| `wup-thinserver-<ver>-<arch>.zip` | Any Debian 13 PC | Native installer bundle |
-| `wup-thinserver_<ver>_<arch>.deb` | Debian 13 (amd64/arm64) | APT package |
+| `wup-thinserver-<ver>-<arch>.zip` | Debian 13-family PC | Native installer bundle |
+| `wup-thinserver_<ver>_<arch>.deb` | Debian 13 (amd64/arm64), incl. Raspberry Pi OS Desktop | APT package |
 | `wup-thinserver-<ver>-<arch>.AppImage` | Any Linux desktop | Settings app + daemon binaries |
 | `docker-compose.yml` | Docker host | Container deployment (ghcr.io image) |
 
@@ -25,83 +20,41 @@ carry a single `SHA256SUMS` covering every asset. Verify with:
 sha256sum -c SHA256SUMS
 ```
 
-## Raspberry Pi images
+## Raspberry Pi OS Desktop (arm64)
 
-1. Flash the `.img.xz` to an SD card (decompress first: `unxz` or
-   Raspberry Pi Imager accepts `.xz` directly):
+The ARM64 `.deb` is the supported path on a Pi 4 (or any arm64 board)
+running official **Raspberry Pi OS Desktop 64-bit**:
 
-   ```sh
-   unxz wup-thinserver-pi4-arm64.img.xz
-   # then write the .img to the card (dd, Raspberry Pi Imager, balenaEtcher…)
-   ```
+```sh
+sudo apt install ./wup-thinserver_<ver>_arm64.deb
+```
 
-2. Boot the Pi on your LAN. The appliance listens for GamePad sessions on
-   its dedicated UDP port (50004 for Pi 4, 50005 for Zero 2 W).
+1. Log in to the Pi desktop. **Choose the "Raspberry Pi X11" session** at
+   the login screen — ThinServer requires X11 (see "X11 vs Wayland"
+   below).
+2. ThinServer autostarts in your session (`/etc/xdg/autostart/`) and
+   streams *your* screen — wallpaper, panel and apps included.
+3. Connect the GamePad (same Wi-Fi network); it appears in the connection
+   menu.
 
-### Storage
+The headless systemd unit (`wup-thinserver.service`) is installed but
+**disabled** on desktop systems so it never competes with your session.
+To run the virtual-desktop appliance instead, enable it manually:
+`sudo systemctl enable --now wup-thinserver.service` and remove the
+autostart file (`/etc/xdg/autostart/wup-thinserver.desktop`).
 
-The images ship a deliberately small root partition (≈3 GB Pi 4, ≈2 GB
-Zero 2 W — measured usage is ~1.5 GB) so flashing stays fast. On first
-boot `wup-growfs.service` grows the partition and filesystem to fill the
-card (online `growpart`/`parted` + `resize2fs`). Raspberry Pi OS images
-already expand via cloud-init; the Debian images use the same mechanism
-themselves.
+### X11 vs Wayland
 
-### Accounts and SSH
-
-- `wup` / `wup` — appliance user, member of `sudo`
-- `root` / `wup`
-- `admin` — SSH key only (the build-local `rpi-admin-key` is not shipped;
-  add your own key to `/home/admin/.ssh/authorized_keys` from console or
-  via `wup-firstboot.conf`)
-- SSH is enabled by default **with password authentication**:
-  `ssh wup@<pi-ip>`
-
-### Wi-Fi and first-boot configuration (headless)
-
-The FAT32 **BOOT** partition of the card is visible from any PC. It ships
-`wup-firstboot.conf.example`. To configure Wi-Fi, passwords or hostname
-without rebuilding the image:
-
-1. Copy `wup-firstboot.conf.example` to `wup-firstboot.conf` on the BOOT
-   partition.
-2. Edit it:
-
-   ```ini
-   wifi_ssid=YourNetworkName
-   wifi_psk=your-passphrase
-   # password=new-wup-password
-   # root_password=new-root-password
-   # hostname=my-thinserver
-   # ssh=off
-   # ssh_password_auth=no
-   ```
-
-3. Boot the Pi — `wup-firstboot.service` applies the file before
-   networking comes up, and re-applies it whenever the file changes.
-
-Supported keys: `wifi_ssid`, `wifi_psk` (passphrase or 64-hex PSK; omit
-for open networks), `password`, `root_password`, `hostname`,
-`ssh` (`on`/`off`), `ssh_password_auth` (`yes`/`no`).
-
-Note: Raspberry Pi Imager's built-in OS customization targets Raspberry
-Pi OS (`userconf.txt`, netplan `network-config`, `wpa_supplicant.conf`)
-and does **not** apply to these Debian images — `wup-firstboot.conf` is
-the supported equivalent. Ethernet DHCP works out of the box on `eth0`.
-
-### Raspberry Pi OS images (`pios-*`)
-
-The `wup-thinserver-pios-*` images are built on **Raspberry Pi OS
-(Trixie)** with cloud-init, so **Raspberry Pi Imager OS customization
-works natively**: when flashing, choose "Edit settings" and set the
-hostname, user (`wup` / `wup` is already the appliance default — the
-custom user replaces it), Wi-Fi network and enable SSH. Alternatively,
-copy `user-data`/`network-config` onto the BOOT partition afterwards —
-cloud-init applies them on first boot.
-
-Because cloud-init manages the first user, the `pios` images do **not**
-ship `wup-firstboot.conf`; use Imager customization or cloud-init files
-for Wi-Fi, passwords and hostname. Ethernet DHCP works out of the box.
+- **X11 session — supported.** The daemon captures the session's `DISPLAY`
+  (X11 MIT-SHM / GetImage) or, with `capture_backend=3`, the DRM/KMS
+  scanout through the bundled `wup-kms-helper` (installed with
+  `cap_sys_admin=ep`).
+- **Wayland session — NOT supported.** Raspberry Pi OS Bookworm/Trixie
+  defaults to Wayland (labwc): there is no X11 root window to capture and
+  XWayland only exposes X11 client windows, not the desktop. ThinServer
+  does not pretend to support it — pick the X11 session at login.
+- ThinServer never modifies the system's graphics or network
+  configuration.
 
 ## Native Linux install (zip)
 
@@ -111,9 +64,16 @@ cd wup-thinserver-<ver>-<arch>
 sudo ./install.sh                 # add --password, --port N, --desktop WxH
 ```
 
-Requires Debian 13 (trixie) systemd on amd64 or arm64 with network access;
-the installer pulls the desktop session packages via APT, creates the
-`wup` account and enables `wup-thinserver.service` at boot.
+Requires a Debian 13 (trixie) systemd system on amd64 or arm64 with
+network access; the installer pulls the desktop session packages via APT,
+creates the `wup` account and picks the run mode from
+`systemctl get-default`:
+
+- **`graphical.target`** (desktop): installs the XDG autostart entry —
+  the daemon streams the user's existing X11 session (see above).
+- **`multi-user.target`** (headless): enables `wup-thinserver.service` —
+  Xvfb + XFCE + PulseAudio null sink + Onboard + the daemon as the
+  unprivileged `wup` user, started at boot.
 
 ## Debian package (.deb)
 
@@ -122,9 +82,11 @@ sudo apt install ./wup-thinserver_<ver>_<arch>.deb
 ```
 
 APT resolves the full dependency set (XFCE session, PulseAudio, Onboard,
-Firefox ESR, codecs). The postinst creates the `wup`/`wup` account,
-configures the service and starts it. Same options as the zip afterwards:
-`systemctl edit wup-thinserver` for drop-in overrides.
+Firefox ESR, codecs, `libcap2-bin` for the KMS helper). The postinst
+creates the `wup`/`wup` account, writes the baseline settings file and
+applies the same graphical-vs-headless logic as the zip installer.
+Same options afterwards: `systemctl edit wup-thinserver` for drop-in
+overrides.
 
 ## AppImage
 
@@ -134,7 +96,8 @@ chmod +x wup-thinserver-<ver>-<arch>.AppImage
 ./wup-thinserver-<ver>-<arch>.AppImage daemon   # streaming daemon
 ```
 
-The AppImage carries the Settings app and daemon binaries only — the full
+The AppImage carries the Settings app and daemon binaries only — run it
+inside an existing X11 session (`DISPLAY` must be set); the full
 Xvfb/XFCE session still requires a system install (deb/zip/native).
 
 ## Docker

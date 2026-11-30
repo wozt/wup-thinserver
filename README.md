@@ -13,9 +13,10 @@ inside the session managed by ThinServer.
 
 - **WUP Stream** streams an *existing* computer desktop or window that is
   already running on the host, through a GTK settings application.
-- **WUP ThinServer** owns its *own* Linux desktop session: a dedicated X11
-  display (Xvfb), its own D-Bus and audio sessions, XFCE, and persistent user
-  data. It requires no monitor, no host desktop and no host audio.
+- **WUP ThinServer** can either own its *own* Linux desktop session (a
+  dedicated X11 display (Xvfb), its own D-Bus and audio sessions, XFCE, and
+  persistent user data — no monitor, host desktop or host audio required),
+  or attach to an *existing* graphical session on desktop installs.
 
 Both share the same wire protocol and encoder (`libwupstream`, WUP Stream), so
 a WUP ThinClient can in principle also receive a stream from a WUP Stream
@@ -81,31 +82,31 @@ and are saved without restarting the daemon, stream, XFCE, or container. See
 [the settings application](docs/SETTINGS_APPLICATION.md) and
 [local control protocol](docs/CONTROL_IPC.md).
 
-### QEMU ARM64 appliance
+### Native install (.deb / zip, amd64 + arm64)
 
-A reproducible headless Debian 13 ARM64 VM image is available for
-lab/validation use (see [docs/QEMU.md](docs/QEMU.md)):
-
-```sh
-./scripts/build-qemu-image.sh   # cross-build + cloud image + cloud-init
-./scripts/run-qemu.sh           # headless; UDP host:5080 -> guest:50001
-```
-
-### Raspberry Pi images
-
-The headless Pi 4 ARM64 image and experimental reduced Pi Zero 2 W image use
-the same native provisioning and service as the Debian/QEMU targets. They are
-built with pinned Raspberry Pi `rpi-image-gen` device layers:
+On a Debian 13-family system — including **Raspberry Pi OS Desktop 64-bit**
+on a Pi 4 — install the `.deb` (or unzip the bundle and run `./install.sh`):
 
 ```sh
-./scripts/build-rpi-image.sh pi4
-./scripts/build-rpi-image.sh zero2w
+sudo apt install ./wup-thinserver_<ver>_<arch>.deb
+# or
+unzip wup-thinserver-<ver>-<arch>.zip && cd wup-thinserver-<ver>-<arch>
+sudo ./install.sh
 ```
 
-See [docs/RASPBERRY_PI.md](docs/RASPBERRY_PI.md) for host dependencies,
-secure SSH provisioning, ports 50004/50005 and the isolated QEMU `raspi4b`
-smoke test. Successful image construction does not claim physical board or
-performance validation.
+Two run modes are picked automatically from the system's default target:
+
+- **Desktop systems** (`graphical.target`, e.g. Raspberry Pi OS Desktop):
+  an XDG autostart entry runs the daemon inside your existing graphical
+  session at login — it streams *that* screen, no Xvfb, no second desktop.
+  **Requires an X11 session** (Raspberry Pi OS: choose the "Raspberry Pi
+  X11" session at login; the default Wayland session is not supported —
+  see docs/INSTALLATION.md).
+- **Headless systems** (`multi-user.target`): `wup-thinserver.service`
+  runs the private Xvfb + XFCE appliance at boot as the `wup` user.
+
+The GTK **WUP ThinServer Settings** app is installed system-wide
+(`/usr/local/bin/wup-thinserver-settings`, in the applications menu).
 
 ### Native build (Debian 13 / compatible)
 
@@ -155,8 +156,7 @@ Controller defaults (all configurable — see
 | TV | fullscreen |
 
 See [docs/INSTALLATION.md](docs/INSTALLATION.md),
-[docs/BUILD.md](docs/BUILD.md), [docs/CONFIGURATION.md](docs/CONFIGURATION.md),
-and [docs/RASPBERRY_PI.md](docs/RASPBERRY_PI.md).
+[docs/BUILD.md](docs/BUILD.md) and [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 ## Status
 

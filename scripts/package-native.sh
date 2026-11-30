@@ -30,7 +30,8 @@ STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 PKG="$STAGE/wup-thinserver-$VERSION-$ARCH"
 mkdir -p "$PKG/source/scripts" "$PKG/source/provisioning/packages" \
-         "$PKG/source/packaging/systemd" "$PKG/prebuilt"
+         "$PKG/source/packaging/systemd" "$PKG/source/packaging/xdg" \
+         "$PKG/prebuilt"
 
 # --- staged /usr/local tree -------------------------------------------------
 # arm64 on an aarch64 host builds natively; arm64 on x86_64 cross-compiles.
@@ -72,6 +73,8 @@ cp "$ROOT/provisioning/packages/runtime.txt" \
    "$PKG/source/provisioning/packages/"
 cp "$ROOT/packaging/systemd/wup-thinserver.service" \
    "$PKG/source/packaging/systemd/"
+cp "$ROOT/packaging/xdg/wup-thinserver.desktop" \
+   "$PKG/source/packaging/xdg/"
 chmod 0755 "$PKG/source/scripts/install-native.sh"
 
 cat > "$PKG/install.sh" <<'EOF'
@@ -87,7 +90,7 @@ chmod 0755 "$PKG/install.sh"
 cat > "$PKG/README.md" <<EOF
 # WUP ThinServer $VERSION ($ARCH)
 
-Headless streamed desktop appliance for the Wii U GamePad ThinClient.
+Streamed desktop for the Wii U GamePad ThinClient.
 
 ## Install
 
@@ -98,14 +101,20 @@ sudo ./install.sh
 Requires a Debian 13 (trixie) systemd system on $ARCH with network access —
 the installer pulls the desktop session packages via APT. Useful options:
 
-- \`--desktop 1280x720\`   virtual display resolution
+- \`--desktop 1280x720\`   virtual display resolution (headless mode)
 - \`--port 50004\`         dedicated UDP listen port
 - \`--password\`           choose the \`wup\` password (default wup/wup, sudo)
 - \`--uninstall\`          remove the installation
 
-The service \`wup-thinserver.service\` starts at boot: Xvfb + XFCE +
-PulseAudio null sink + Onboard + the streaming daemon, all as the
-unprivileged \`wup\` user. No physical display or login manager needed.
+Two run modes, picked automatically from the system default target:
+
+- **Desktop (graphical.target)** — e.g. Raspberry Pi OS Desktop: an XDG
+  autostart entry runs the daemon inside your existing graphical session
+  and streams *that* screen. Requires an X11 session (see the main
+  INSTALLATION.md for the Wayland note).
+- **Headless (multi-user.target)** — \`wup-thinserver.service\` starts at
+  boot: Xvfb + XFCE + PulseAudio null sink + Onboard + the streaming
+  daemon, all as the unprivileged \`wup\` user.
 EOF
 
 # --- zip -----------------------------------------------------------------------

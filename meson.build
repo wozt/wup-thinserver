@@ -98,6 +98,20 @@ install_data('scripts/install-desktop-shortcut.sh',
   rename: 'wup-install-desktop-shortcut',
   install_mode: 'rwxr-xr-x')
 
+# Optional KMS session kit (WUP_SESSION=kms): a real modesetting Xorg on the
+# DRM scanout instead of Xvfb, plus the 480p/720p toggle helper and the
+# fallback EDID. Inert unless the user opts in — see docs/INSTALLATION.md.
+foreach k : [
+    'provisioning/session/wup-xorg.service',
+    'provisioning/session/xorg.conf.headless',
+    'provisioning/session/wup-display-mode',
+    'provisioning/session/wup-display-mode.desktop',
+    'provisioning/session/wup-edid-1280x720.bin',
+  ]
+  install_data(k,
+    install_dir: get_option('datadir') / 'wup-thinserver/kms-session')
+endforeach
+
 # Session helpers shared by the Docker image and the native installer:
 # everything lands under $(bindir) so `meson install` produces a complete
 # /usr/local tree for both deployment paths.

@@ -103,24 +103,24 @@ performance measurement, native install, Raspberry Pi).
 ## PC client, ARM64 and appliances
 
 - [~] **In progress:** WUP ThinClient PC feasibility, automated laboratory,
-      Raspberry Pi 4 and Zero 2 W images.
+  Raspberry Pi OS Desktop support via the ARM64 `.deb`.
 - [x] **Native provisioning:** `provisioning/` shared package/session
-      sources, `scripts/install-native.sh` (idempotent, `wup` user,
-      systemd unit), Dockerfile slimmed to reuse them.
+  sources, `scripts/install-native.sh` (idempotent, `wup` user,
+  systemd unit), Dockerfile slimmed to reuse them.
 - [x] **ARM64 cross-build:** `scripts/build-arm64.sh` + meson cross file;
-      aarch64 ELF binaries verified under qemu-user.
-- [x] **QEMU ARM64 appliance (QEMU-validated):**
-      `build/images/wup-thinserver-qemu-arm64.qcow2` (~3.2 GiB used of
-      20 GiB) boots Debian 13 arm64 headless; offline chroot
-      provisioning (~10 min vs ~1 h TCG first-boot); full XFCE + Onboard
-      + Firefox ESR + settings app as `wup`; WUP stream validated
-      through slirp UDP hostfwd 5080→50001 (85 H, 1689 V/257 uniq
-      frames, 588 A, T ack via fake_pad); persistence across reboot
-      verified; admin SSH on host :2222. Physical GamePad test pending —
-      see docs/QEMU.md for the connection profile.
-- **Known limitation:** GamePad raw-CABAC reconstruction for FFmpeg has not
-  yet been demonstrated. QEMU results will not be treated as physical Pi
-  performance or VideoCore compatibility evidence.
+  aarch64 ELF binaries verified under qemu-user.
+- [x] **Native packages:** zip bundle, `.deb` and AppImage for amd64 and
+  arm64 (`scripts/package-native.sh`, `package-deb.sh`,
+  `package-appimage.sh`); the `.deb` postinst picks headless-appliance vs
+  graphical-session attach from `systemctl get-default`.
+- [x] **Graphical-session attach:** XDG autostart entry runs the daemon
+  inside the user's existing X11 session on `graphical.target` installs
+  (Raspberry Pi OS Desktop included); the headless unit stays disabled
+  there. Wayland sessions are explicitly unsupported.
+- **Removed:** custom OS image pipeline (rpi-image-gen Pi 4/Zero 2 W
+  images, pi-gen Raspberry Pi OS images, QEMU ARM64 appliance, cloud-init,
+  libvirt helpers) — superseded by official Raspberry Pi OS Desktop +
+  `.deb`. Git history and published releases are preserved.
 
 ## Milestone 2b — Desktop usability (this milestone)
 
@@ -222,8 +222,8 @@ performance measurement, native install, Raspberry Pi).
       5080), full session (V/A/N/T) through NAT, strict
       address-and-port-dependent filtering, multi-client turn-taking.
 - [ ] **Pending:** NAT mapping-expiry timing tests, symmetric NAT,
-      secure WAN transport feasibility, physical GamePad validation
-      of the QEMU appliance (ARM64 Lab profile), PC reference client,
+      secure WAN transport feasibility, physical GamePad validation of
+      the ARM64 `.deb` on Raspberry Pi OS Desktop, PC reference client,
       physical GamePad retest of the profile manager.
 
 ## GamePad camera uplink
@@ -260,30 +260,11 @@ performance measurement, native install, Raspberry Pi).
 - 60 fps not measured; software x264 at 720p may not sustain it.
 - `commands[]`/`mouse_buttons[]`/`cmd_presets` are local additions (not upstream).
 
-## Raspberry Pi image pipeline
+## Raspberry Pi image pipeline (removed)
 
-- [x] **Generator decision:** pinned official `rpi-image-gen` v2.8.0 selected
-      over pi-gen for its Debian 13 ARM64 suite, first-class `rpi4` and
-      `rpizero2w` layers, external layers and deterministic metadata model.
-- [x] **Implemented:** one build entry point cross-builds the existing native
-      ARM64 payload, imports the authoritative runtime/desktop package lists,
-      installs the shared systemd/session architecture, and produces a
-      flashable `.img.xz` plus SHA-256 checksum.
-- [x] **Secure/headless defaults:** locked `admin`/`wup` passwords, generated
-      SSH key, no root/password SSH, no display manager or physical desktop,
-      automatic native `wup-thinserver.service`, ports 50004/50005.
-- [x] **Zero 2 W reduction:** separate package list, 854×480, compositor off,
-      and optional maintenance/discovery/printing services masked instead of
-      merely imposing a 512 MiB limit on the Pi 4 image.
-- [x] **Native virtual-device preparation:** uinput boot/udev policy and an
-      explicit v4l2loopback helper that uses Raspberry Pi kernel headers,
-      never overwrites an unrelated `/dev/video42`, and chooses a safe
-      alternative.
-- [x] **Build validation:** Pi 4 and Zero 2 W `.img.xz` artifacts completed;
-      compression/checksums and offline filesystems were verified. Pi 4 boots
-      its Raspberry Pi kernel and root filesystem under QEMU `raspi4b`, starts
-      `wup-thinserver.service`, and reaches `multi-user.target` in the isolated
-      smoke test.
-- [ ] **Pending:** flash and measure physical Pi 4 and Zero 2 W boards. QEMU
-      cannot validate VideoCore, codec, Wi-Fi, memory pressure, FPS or camera;
-      no physical compatibility or performance claim is made yet.
+The custom image pipeline (pinned `rpi-image-gen` v2.8.0 device layers for
+Pi 4 / Zero 2 W, pi-gen Raspberry Pi OS images, QEMU `raspi4b` smoke test,
+firstboot/cloud-init provisioning) was removed: ThinServer now ships as
+native packages (.deb/zip/AppImage, amd64+arm64) installed on top of
+official OS images, plus the unchanged Docker deployment. The arm64 `.deb`
+is the supported path on Raspberry Pi OS Desktop 64-bit.
