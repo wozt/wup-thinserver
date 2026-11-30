@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 UPSTREAM_URL = "https://github.com/wozt/wup-stream.git"
-UPSTREAM_COMMIT = "e54659a73af77becedc6c65d0f4b4b444bb55daf"
+UPSTREAM_COMMIT = "026f849d6a5b1fa60b99b364ac869f0a4d67449a"
 
 
 def run(command, *, cwd=None):
