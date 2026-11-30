@@ -36,6 +36,8 @@ chmod +x "$SHIM"/{cc,c++,uname}
 export PATH="$SHIM:$PATH"
 export CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ \
        AR=aarch64-linux-gnu-ar STRIP=aarch64-linux-gnu-strip
+# Pi4 (Cortex-A72) tuned x264 build; consumed by wup-stream host/build.sh
+export WUP_X264_MCPU=cortex-a72
 export PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
 export PKG_CONFIG_PATH=/usr/lib/aarch64-linux-gnu/pkgconfig
 
