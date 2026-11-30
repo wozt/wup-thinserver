@@ -19,6 +19,8 @@ const char *config_validate(const settings_t *s) {
         return "fps must be 30 or 60";
     if (s->desktop_res != 720 && s->desktop_res != 480)
         return "desktop_res must be 720 or 480";
+    if (s->onboard_dock_pct < 5 || s->onboard_dock_pct > 80)
+        return "onboard_dock_pct must be between 5 and 80";
     if (s->aspect < ASPECT_STRETCH || s->aspect > ASPECT_CROP)
         return "aspect must be 0 (stretch), 1 (letterbox) or 2 (crop)";
     if (s->input.mode != INMODE_GAMEPAD && s->input.mode != INMODE_KBMOUSE)

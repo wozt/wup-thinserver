@@ -222,6 +222,28 @@ static int apply_desktop_mode(int mode) {
     return rc;
 }
 
+/* Onboard virtual-keyboard dock height, stored as a percentage of the
+   screen height so it keeps the same on-screen fraction across 480p/720p
+   desktop swaps. Converted to pixels for the CURRENT mode and written to
+   gsettings (org.onboard.window.landscape dock-height). Harmless when
+   onboard isn't installed: gsettings just fails silently. */
+static int apply_onboard_dock_pct(int pct) {
+    if (pct < 5 || pct > 80) return -1;
+    static char out[65536];
+    if (run_capture(out, sizeof out, "xrandr --current 2>/dev/null") != 0)
+        return -1;
+    int w = 0, h = 0;
+    if (sscanf(out, "Screen %*d: minimum %*d x %*d, current %d x %d",
+               &w, &h) != 2 || h <= 0)
+        return -1;
+    int px = (int)((int64_t)h * pct / 100 + 0.5);
+    char cmd[384];
+    snprintf(cmd, sizeof cmd,
+        "DBUS_SESSION_BUS_ADDRESS=\"${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}\" "
+        "gsettings set org.onboard.window.landscape dock-height %d 2>/dev/null", px);
+    return system(cmd);
+}
+
 /* static 854x480 BGRA test frame for "gamepad only" mode (no capture) */
 /* WUP_V914_GAMEPAD_LOCALE: UTF-8 text layout with font fallback and wrapping.
  * Called only on stream start or settings/language changes, NOT per video frame. */
@@ -418,6 +440,9 @@ static void *server_thread(void *arg) {
             if (apply_desktop_mode(s->desktop_res) == 0)
                 applied_desktop_res = s->desktop_res;
         }
+        /* Re-derive the Onboard dock height for the current screen mode
+           (480p/720p) — cheap, once per session attempt. */
+        apply_onboard_dock_pct(s->onboard_dock_pct);
         wupstream *pad = wupstream_open_port(s->pad_ip[0] ? s->pad_ip : NULL,
             s->listen_port, s->listen_address[0] ? s->listen_address : NULL, 8000);
         if (!pad) {
@@ -930,8 +955,17 @@ void server_calib_gyro(server_t *srv) {
    The pad stream stays 480p either way. */
 void server_set_desktop_mode(server_t *srv, int mode) {
     server_sync_settings(srv);
-    if (apply_desktop_mode(mode) == 0)
+    if (apply_desktop_mode(mode) == 0) {
+        apply_onboard_dock_pct(srv->staged_settings.onboard_dock_pct);
         server_restart_capture(srv);
+    }
+}
+
+/* Live Onboard dock-height change (control socket): re-derive pixels
+   from the current screen height and write gsettings immediately. */
+void server_set_onboard_dock(server_t *srv, int pct) {
+    server_sync_settings(srv);
+    apply_onboard_dock_pct(pct);
 }
 
 int server_state(server_t *srv) { return get_state(srv); }

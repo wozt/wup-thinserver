@@ -55,6 +55,7 @@ void settings_defaults(settings_t *s) {
     s->kbps = 10000;
     s->fps = 60;
     s->desktop_res = 720;
+    s->onboard_dock_pct = 31;
     s->gop = 0;
     s->pad_brightness = -1;
     s->camera_announce = 0;
@@ -164,6 +165,7 @@ settings_t *settings_load(void) {
     s->kbps = json_int(root, "kbps", s->kbps);
     s->fps = json_int(root, "fps", s->fps);
     s->desktop_res = json_int(root, "desktop_res", s->desktop_res);
+    s->onboard_dock_pct = json_int(root, "onboard_dock_pct", s->onboard_dock_pct);
     s->gop = 0; /* Ignore old saved values. */
     s->pad_brightness = json_int(root, "pad_brightness", -1);
     s->camera_announce = json_int(root, "camera_announce", 0);
@@ -308,6 +310,7 @@ static char *settings_json(const settings_t *s) {
     json_object_set_int_member(root, "kbps", s->kbps);
     json_object_set_int_member(root, "fps", s->fps);
     json_object_set_int_member(root, "desktop_res", s->desktop_res);
+    json_object_set_int_member(root, "onboard_dock_pct", s->onboard_dock_pct);
     json_object_set_int_member(root, "pad_brightness", s->pad_brightness);
     json_object_set_int_member(root, "camera_announce", s->camera_announce);
     json_object_set_int_member(root, "camera_preview", s->camera_preview);

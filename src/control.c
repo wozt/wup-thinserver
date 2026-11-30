@@ -297,6 +297,8 @@ static char *make_response(control_t *control, gboolean ok, const char *message,
         json_builder_add_int_value(b, control->settings->fps);
         json_builder_set_member_name(b, "desktop_res");
         json_builder_add_int_value(b, control->settings->desktop_res);
+        json_builder_set_member_name(b, "onboard_dock_pct");
+        json_builder_add_int_value(b, control->settings->onboard_dock_pct);
         json_builder_set_member_name(b, "capture_backend");
         json_builder_add_int_value(b, control->settings->capture_backend);
         json_builder_end_object(b);
@@ -512,6 +514,22 @@ static char *handle_request(control_t *control, const char *data, gssize length)
             return make_response(control, FALSE, "mode must be 720 or 480", FALSE);
         }
         candidate.desktop_res = mode;
+    } else if (!strcmp(op, "set_onboard_dock")) {
+        /* Onboard virtual-keyboard dock height as a percentage of the
+           screen height; the daemon converts to pixels for the current
+           desktop mode and writes gsettings live. */
+        JsonNode *node = json_object_get_member(request, "pct");
+        if (!node || !JSON_NODE_HOLDS_VALUE(node) ||
+            json_node_get_value_type(node) != G_TYPE_INT64) {
+            g_object_unref(parser);
+            return make_response(control, FALSE, "pct must be an integer", FALSE);
+        }
+        int pct = (int)json_node_get_int(node);
+        if (pct < 5 || pct > 80) {
+            g_object_unref(parser);
+            return make_response(control, FALSE, "pct must be 5..80", FALSE);
+        }
+        candidate.onboard_dock_pct = pct;
     } else if (!strcmp(op, "set_capture_backend")) {
         /* Capture backend (0 MIT-SHM, 1 GetImage, 2 KMS CPU, 3 KMS EGL).
            Applied live: the capture pipeline is torn down and rebuilt
@@ -562,6 +580,8 @@ static char *handle_request(control_t *control, const char *data, gssize length)
         server_restart_capture(control->server);  /* rebuild pipeline live */
     else if (!strcmp(op, "set_display_mode"))
         server_set_desktop_mode(control->server, candidate.desktop_res);
+    else if (!strcmp(op, "set_onboard_dock"))
+        server_set_onboard_dock(control->server, candidate.onboard_dock_pct);
     else if (!strcmp(op, "set_pad_brightness") || !strcmp(op, "set_camera") ||
         !strcmp(op, "set_quality"))
         server_sync_settings(control->server);   /* no input reload: held buttons stay down */
@@ -573,6 +593,7 @@ static char *handle_request(control_t *control, const char *data, gssize length)
         !strcmp(op, "set_camera") ? "camera settings applied" :
         !strcmp(op, "set_quality") ? "stream bitrate updated (applies on reconnect)" :
         !strcmp(op, "set_display_mode") ? "desktop resolution updated" :
+        !strcmp(op, "set_onboard_dock") ? "onboard dock height updated" :
         !strcmp(op, "set_capture_backend") ? "capture backend updated" :
         "input settings applied",
         TRUE);

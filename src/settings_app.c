@@ -55,6 +55,7 @@ typedef struct {
     GtkWidget *brightness_value, *left_keys_box, *right_keys_box;
     GtkWidget *bitrate, *bitrate_value, *crf, *crf_value;
     GtkWidget *capture_backend, *fps_combo, *desktop_combo;
+    GtkWidget *onboard_dock, *onboard_dock_value;
     GtkWidget *stick_entries[8];
     GtkWidget *microphone, *volume;
     GtkWidget *camera_announce, *camera_preview, *camera_device;
@@ -68,6 +69,7 @@ typedef struct {
     int crf_setting;         /* x264 CRF, 0 = lossless */
     int fps;                 /* stream frame rate: 30 or 60 */
     int desktop_res;         /* KMS desktop mode: 720 or 480 */
+    int onboard_dock_pct;    /* Onboard keyboard dock height, % of screen */
     int camera_announce_enabled, camera_preview_enabled;
     char camera_device_path[128];
     char camera_preview_path[256];
@@ -79,6 +81,7 @@ typedef struct {
     guint brightness_flush;  /* debounce id for live slider changes */
     guint bitrate_flush;
     guint crf_flush_id;
+    guint onboard_dock_flush_id;
     gboolean loading;
 } App;
 
@@ -304,6 +307,12 @@ static void widgets_from_config(App *app) {
     gtk_combo_box_set_active(GTK_COMBO_BOX(app->fps_combo), app->fps == 30 ? 1 : 0);
     gtk_combo_box_set_active(GTK_COMBO_BOX(app->desktop_combo),
         app->desktop_res == 480 ? 1 : 0);
+    gtk_range_set_value(GTK_RANGE(app->onboard_dock), app->onboard_dock_pct);
+    {
+        char dock_text[32];
+        snprintf(dock_text, sizeof dock_text, "%d%%", app->onboard_dock_pct);
+        gtk_label_set_text(GTK_LABEL(app->onboard_dock_value), dock_text);
+    }
     app->loading = FALSE;
 }
 
@@ -337,6 +346,8 @@ static gboolean load_current(App *app, gboolean quiet) {
         if (app->fps != 30) app->fps = 60;
         app->desktop_res = (int)json_object_get_int_member_with_default(config, "desktop_res", 720);
         if (app->desktop_res != 480) app->desktop_res = 720;
+        app->onboard_dock_pct = (int)json_object_get_int_member_with_default(config, "onboard_dock_pct", 31);
+        if (app->onboard_dock_pct < 5 || app->onboard_dock_pct > 80) app->onboard_dock_pct = 31;
         app->camera_announce_enabled = json_object_get_boolean_member_with_default(
             config, "camera_announce", FALSE);
         app->camera_preview_enabled = json_object_get_boolean_member_with_default(
@@ -1056,6 +1067,40 @@ static void crf_changed(GtkRange *range, gpointer data) {
     app->crf_flush_id = g_timeout_add(400, crf_flush, app);
 }
 
+/* Onboard keyboard dock height, % of screen height: the daemon converts
+   to pixels for the current desktop mode (480p/720p) and writes
+   gsettings live — same fraction on screen after a resolution swap. */
+static gboolean onboard_dock_flush(gpointer data) {
+    App *app = data; app->onboard_dock_flush_id = 0;
+    int pct = (int)gtk_range_get_value(GTK_RANGE(app->onboard_dock));
+    if (pct == app->onboard_dock_pct) return G_SOURCE_REMOVE;
+    char request[96];
+    snprintf(request, sizeof request, "{\"op\":\"set_onboard_dock\",\"pct\":%d}", pct);
+    GError *error = NULL;
+    char *reply = ipc_request(request, &error);
+    if (!reply) {
+        set_status(app, error->message, TRUE);
+        g_clear_error(&error);
+        gtk_range_set_value(GTK_RANGE(app->onboard_dock), app->onboard_dock_pct);
+        return G_SOURCE_REMOVE;
+    }
+    g_free(reply);
+    app->onboard_dock_pct = pct;
+    set_status(app, "Onboard keyboard height updated", FALSE);
+    return G_SOURCE_REMOVE;
+}
+
+static void onboard_dock_changed(GtkRange *range, gpointer data) {
+    App *app = data;
+    if (app->loading) return;
+    int pct = (int)gtk_range_get_value(range);
+    char text[32];
+    snprintf(text, sizeof text, "%d%%", pct);
+    gtk_label_set_text(GTK_LABEL(app->onboard_dock_value), text);
+    if (app->onboard_dock_flush_id) g_source_remove(app->onboard_dock_flush_id);
+    app->onboard_dock_flush_id = g_timeout_add(400, onboard_dock_flush, app);
+}
+
 static GtkWidget *display_frame(App *app) {
     GtkWidget *frame = frame_new("video-display-symbolic", "Display & audio");
     GtkWidget *grid = gtk_grid_new(); gtk_grid_set_row_spacing(GTK_GRID(grid), 3); gtk_grid_set_column_spacing(GTK_GRID(grid), 6);
@@ -1094,6 +1139,14 @@ static GtkWidget *display_frame(App *app) {
     app->fps_combo = combo_text(frame_rates, G_N_ELEMENTS(frame_rates));
     static const char *desktop_modes[] = {"1280x720", "854x480"};
     app->desktop_combo = combo_text(desktop_modes, G_N_ELEMENTS(desktop_modes));
+    app->onboard_dock = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 5, 80, 1);
+    gtk_scale_set_draw_value(GTK_SCALE(app->onboard_dock), FALSE);
+    gtk_scale_set_value_pos(GTK_SCALE(app->onboard_dock), GTK_POS_RIGHT);
+    gtk_scale_add_mark(GTK_SCALE(app->onboard_dock), 15, GTK_POS_BOTTOM, "15%");
+    gtk_scale_add_mark(GTK_SCALE(app->onboard_dock), 31, GTK_POS_BOTTOM, "31%");
+    gtk_scale_add_mark(GTK_SCALE(app->onboard_dock), 50, GTK_POS_BOTTOM, "50%");
+    app->onboard_dock_value = gtk_label_new("31%");
+    gtk_widget_set_halign(app->onboard_dock_value, GTK_ALIGN_START);
     gtk_widget_set_tooltip_text(app->fps_combo,
         "Stream frame rate. 30 fps halves the encode workload and "
         "bandwidth at the cost of motion smoothness. Applies on the "
@@ -1103,6 +1156,10 @@ static GtkWidget *display_frame(App *app) {
         "stream. 854x480 matches the GamePad 1:1 (no scaling); 720p "
         "gives a sharper source at higher capture cost. KMS backends "
         "only; applies immediately.");
+    gtk_widget_set_tooltip_text(app->onboard_dock,
+        "Onboard virtual keyboard height as a percentage of the screen "
+        "height. Kept proportional across 480p/720p desktop swaps. "
+        "Applies immediately.");
     gtk_widget_set_tooltip_text(app->capture_backend,
         "Screen capture path. X11 backends grab the X11 framebuffer; KMS "
         "backends read the DRM scanout directly (GPU-accelerated, needs "
@@ -1114,6 +1171,7 @@ static GtkWidget *display_frame(App *app) {
     g_signal_connect(app->capture_backend, "changed", G_CALLBACK(capture_backend_changed), app);
     g_signal_connect(app->fps_combo, "changed", G_CALLBACK(fps_changed), app);
     g_signal_connect(app->desktop_combo, "changed", G_CALLBACK(desktop_mode_changed), app);
+    g_signal_connect(app->onboard_dock, "value-changed", G_CALLBACK(onboard_dock_changed), app);
     grid_row(GTK_GRID(grid), 0, "Screen brightness", app->brightness);
     gtk_grid_attach(GTK_GRID(grid), app->brightness_value, 1, 1, 1, 1);
     grid_row(GTK_GRID(grid), 2, "Stream bitrate", app->bitrate);
@@ -1123,8 +1181,10 @@ static GtkWidget *display_frame(App *app) {
     grid_row(GTK_GRID(grid), 6, "Capture backend", app->capture_backend);
     grid_row(GTK_GRID(grid), 7, "Frame rate", app->fps_combo);
     grid_row(GTK_GRID(grid), 8, "Desktop resolution", app->desktop_combo);
-    gtk_grid_attach(GTK_GRID(grid), app->microphone, 0, 9, 2, 1);
-    gtk_grid_attach(GTK_GRID(grid), app->volume, 0, 10, 2, 1);
+    grid_row(GTK_GRID(grid), 9, "Onboard keyboard height", app->onboard_dock);
+    gtk_grid_attach(GTK_GRID(grid), app->onboard_dock_value, 1, 10, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), app->microphone, 0, 11, 2, 1);
+    gtk_grid_attach(GTK_GRID(grid), app->volume, 0, 12, 2, 1);
     gtk_container_add(GTK_CONTAINER(frame), grid);
     return frame;
 }
@@ -1324,6 +1384,7 @@ static void app_activate(GtkApplication *application, gpointer data) {
     app->kbps = 0;
     app->fps = defaults.fps;
     app->desktop_res = defaults.desktop_res;
+    app->onboard_dock_pct = defaults.onboard_dock_pct;
     app->camera_announce_enabled = defaults.camera_announce;
     app->camera_preview_enabled = defaults.camera_preview;
     g_strlcpy(app->camera_device_path, defaults.camera_device,
