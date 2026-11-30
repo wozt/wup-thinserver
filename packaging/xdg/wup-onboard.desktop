@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Onboard (WUP ThinServer)
+Comment=On-screen keyboard for the streamed desktop
+# Companion to wup-thinserver.desktop: starts Onboard inside the user's
+# existing graphical session (auto-show on text fields, GamePad X toggle).
+# Requires an X11 session and a D-Bus session bus — both provided by the
+# graphical session itself.
+Exec=/usr/local/bin/onboard-session
+Icon=onboard
+Terminal=false
+X-GNOME-Autostart-enabled=true
+NoDisplay=true

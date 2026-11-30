@@ -55,6 +55,8 @@ install -m 644 "$ROOT/packaging/systemd/wup-thinserver.service" \
     "$PKGROOT/usr/lib/systemd/system/wup-thinserver.service"
 install -D -m 644 "$ROOT/packaging/xdg/wup-thinserver.desktop" \
     "$PKGROOT/etc/xdg/autostart/wup-thinserver.desktop"
+install -D -m 644 "$ROOT/packaging/xdg/wup-onboard.desktop" \
+    "$PKGROOT/etc/xdg/autostart/wup-onboard.desktop"
 install -D -m 644 "$ROOT/release/README.md" \
     "$PKGROOT/usr/share/doc/wup-thinserver/README.md"
 install -D -m 644 "$ROOT/LICENSE" \

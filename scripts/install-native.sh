@@ -53,6 +53,7 @@ UNIT_DST=/etc/systemd/system/wup-thinserver.service
 DROPIN_DIR=/etc/systemd/system/wup-thinserver.service.d
 DROPIN="$DROPIN_DIR/10-wup.conf"
 AUTOSTART_DST=/etc/xdg/autostart/wup-thinserver.desktop
+AUTOSTART_KBD_DST=/etc/xdg/autostart/wup-onboard.desktop
 WUP_USER=wup
 WUP_HOME=/home/$WUP_USER
 WUP_CONFIG_DIR="$WUP_HOME/.config/wup-thinserver"
@@ -94,13 +95,14 @@ pkgs() { sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$1" | g
 # ---------- uninstall ---------------------------------------------------------
 if [ "$UNINSTALL" = 1 ]; then
     systemctl disable --now wup-thinserver.service 2>/dev/null || true
-    rm -f "$UNIT_DST" "$AUTOSTART_DST"; rm -rf "$DROPIN_DIR"
+    rm -f "$UNIT_DST" "$AUTOSTART_DST" "$AUTOSTART_KBD_DST"; rm -rf "$DROPIN_DIR"
     systemctl daemon-reload 2>/dev/null || true
     if [ -d "$ROOT/build" ] && command -v meson >/dev/null; then
         meson uninstall -C "$ROOT/build" 2>/dev/null || true
     else
         for f in wup-thinserver wup-thinserver-settings wup-thin-entrypoint \
-                 onboard-toggle onboard-setup wup-install-desktop-shortcut \
+                 onboard-toggle onboard-setup onboard-session \
+                 wup-install-desktop-shortcut \
                  wup-migrate-settings wup-set-password wup-gamepad-devd; do
             rm -f "/usr/local/bin/$f"
         done
@@ -218,6 +220,10 @@ if [ "$GRAPHICAL" = 1 ]; then
     # without the desktop.txt stack, which graphical installs skip.
     install -D -m 644 "$ROOT/packaging/xdg/wup-thinserver.desktop" \
         "$AUTOSTART_DST"
+    # Onboard companion entry: same session-attach behaviour as the Docker
+    # entrypoint (setup defaults, hidden start, X-button toggle).
+    install -D -m 644 "$ROOT/packaging/xdg/wup-onboard.desktop" \
+        "$AUTOSTART_KBD_DST"
     systemctl disable --now wup-thinserver.service 2>/dev/null || true
     rm -f "$UNIT_DST"; rm -rf "$DROPIN_DIR"
     systemctl daemon-reload 2>/dev/null || true

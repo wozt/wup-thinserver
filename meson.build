@@ -119,6 +119,7 @@ foreach h : [
     ['provisioning/session/entrypoint.sh', 'wup-thin-entrypoint'],
     ['scripts/onboard-toggle.sh', 'onboard-toggle'],
     ['scripts/onboard-setup.sh', 'onboard-setup'],
+    ['scripts/onboard-session.sh', 'onboard-session'],
     ['scripts/migrate-settings.py', 'wup-migrate-settings'],
     ['scripts/wup-set-password.sh', 'wup-set-password'],
     ['scripts/gamepad-devd.sh', 'wup-gamepad-devd'],
