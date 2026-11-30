@@ -67,6 +67,7 @@ typedef struct {
     int aspect;            /* ASPECT_* */
     char preset_name[64];
     int crf, kbps, gop;    /* resolved quality (preset or custom) */
+    int fps;               /* stream frame rate: 60 or 30 */
     int capture_backend; /* 0 = MIT-SHM, 1 = XCB GetImage, 2 = KMS CPU, 3 = KMS EGL */
     int cursor_visible;  /* composite the X11 cursor into captured video */
     int custom_quality;    /* 1 = don't follow preset_name */

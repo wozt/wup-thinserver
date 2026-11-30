@@ -293,6 +293,8 @@ static char *make_response(control_t *control, gboolean ok, const char *message,
         json_builder_add_int_value(b, control->settings->kbps);
         json_builder_set_member_name(b, "crf");
         json_builder_add_int_value(b, control->settings->crf);
+        json_builder_set_member_name(b, "fps");
+        json_builder_add_int_value(b, control->settings->fps);
         json_builder_set_member_name(b, "capture_backend");
         json_builder_add_int_value(b, control->settings->capture_backend);
         json_builder_end_object(b);
@@ -451,14 +453,17 @@ static char *handle_request(control_t *control, const char *data, gssize length)
            current value. */
         JsonNode *kbps_node = json_object_get_member(request, "kbps");
         JsonNode *crf_node = json_object_get_member(request, "crf");
-        if ((!kbps_node && !crf_node) ||
+        JsonNode *fps_node = json_object_get_member(request, "fps");
+        if ((!kbps_node && !crf_node && !fps_node) ||
             (kbps_node && (!JSON_NODE_HOLDS_VALUE(kbps_node) ||
              json_node_get_value_type(kbps_node) != G_TYPE_INT64)) ||
             (crf_node && (!JSON_NODE_HOLDS_VALUE(crf_node) ||
-             json_node_get_value_type(crf_node) != G_TYPE_INT64))) {
+             json_node_get_value_type(crf_node) != G_TYPE_INT64)) ||
+            (fps_node && (!JSON_NODE_HOLDS_VALUE(fps_node) ||
+             json_node_get_value_type(fps_node) != G_TYPE_INT64))) {
             g_object_unref(parser);
             return make_response(control, FALSE,
-                "kbps and crf must be integers", FALSE);
+                "kbps, crf and fps must be integers", FALSE);
         }
         if (kbps_node) {
             int kbps = (int)json_node_get_int(kbps_node);
@@ -477,6 +482,15 @@ static char *handle_request(control_t *control, const char *data, gssize length)
                     "crf must be between 0 and 51", FALSE);
             }
             candidate.crf = crf;
+        }
+        if (fps_node) {
+            int fps = (int)json_node_get_int(fps_node);
+            if (fps != 30 && fps != 60) {
+                g_object_unref(parser);
+                return make_response(control, FALSE,
+                    "fps must be 30 or 60", FALSE);
+            }
+            candidate.fps = fps;
         }
         candidate.custom_quality = 1;
     } else if (!strcmp(op, "set_capture_backend")) {

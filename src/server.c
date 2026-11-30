@@ -120,12 +120,16 @@ static void apply_quality_env(const settings_t *s) {
     setenv("WUPSTREAM_KBPS", v, 1);
     /* low latency: libwupstream already presets veryfast+zerolatency;
        we additionally force no B-frames and zero lookahead explicitly */
-    char x264[192] = "";
+    char x264[224] = "";
     if (s->low_latency) {
         if (is_raspberry_pi())
             snprintf(x264, sizeof x264, "bframes=0:rc-lookahead=0:sync-lookahead=0:sliced-threads=0:threads=4");
         else
             snprintf(x264, sizeof x264, "bframes=0:rc-lookahead=0:sync-lookahead=0:sliced-threads=1");
+    }
+    if (s->fps == 30) {                                         /* stream at half rate */
+        size_t n = strlen(x264);
+        snprintf(x264 + n, sizeof x264 - n, "%sfps=30/1", n ? ":" : "");
     }
     /* WUP_V913_GOP_ZERO: no explicit keyint override.
      * The pad requests IDRs itself; forcing periodic GOP corrupts video. */
@@ -423,6 +427,7 @@ static void *server_thread(void *arg) {
         double sample_capture_ms = 0.0, sample_frame_ms = 0.0;
         double sample_x11_ms = 0.0, sample_scale_ms = 0.0;
         unsigned int capture_errors = 0;
+        int frame_skip = 0;   /* 30 fps mode: submit every other captured frame */
         pthread_mutex_lock(&srv->mtx);
         memset(&srv->metrics, 0, sizeof srv->metrics);
         pthread_mutex_unlock(&srv->mtx);
@@ -640,6 +645,9 @@ static void *server_thread(void *arg) {
             }
 
             /* canonical loop order: input -> frame -> audio */
+            int submit_frame = s->fps != 30 || !frame_skip;
+            if (s->fps == 30) frame_skip = !frame_skip;
+            if (submit_frame) {
             double frame_beg = v98_clock();
             if ((frame_i420 ? wupstream_frame_i420(pad, frame_pixels) :
                  wupstream_frame(pad, frame_pixels, FW * 4, WUPSTREAM_BGRA)) != 0) {
@@ -686,6 +694,7 @@ static void *server_thread(void *arg) {
                 sample_frames = sample_fresh = sample_capture_count = sample_dropped = 0;
                 sample_capture_ms = sample_x11_ms = sample_scale_ms = sample_frame_ms = 0.0;
                 sample_since = frame_end;
+            }
             }
 
             /* audio PC -> pad: paced by WALL CLOCK, not by video frames —

@@ -54,7 +54,7 @@ typedef struct {
     GtkWidget *gyro_mode, *gyro_sens, *left_mode, *right_mode, *brightness;
     GtkWidget *brightness_value, *left_keys_box, *right_keys_box;
     GtkWidget *bitrate, *bitrate_value, *crf, *crf_value;
-    GtkWidget *capture_backend;
+    GtkWidget *capture_backend, *fps_combo;
     GtkWidget *stick_entries[8];
     GtkWidget *microphone, *volume;
     GtkWidget *camera_announce, *camera_preview, *camera_device;
@@ -66,6 +66,7 @@ typedef struct {
     int kbps;                /* stream bitrate cap, 0 = encoder default */
     int capture_backend_id; /* 0 MIT-SHM, 1 GetImage, 2 KMS CPU, 3 KMS EGL */
     int crf_setting;         /* x264 CRF, 0 = lossless */
+    int fps;                 /* stream frame rate: 30 or 60 */
     int camera_announce_enabled, camera_preview_enabled;
     char camera_device_path[128];
     char camera_preview_path[256];
@@ -299,6 +300,7 @@ static void widgets_from_config(App *app) {
     snprintf(crf_text, sizeof crf_text, "CRF %d", crf);
     gtk_label_set_text(GTK_LABEL(app->crf_value), crf_text);
     gtk_combo_box_set_active(GTK_COMBO_BOX(app->capture_backend), app->capture_backend_id);
+    gtk_combo_box_set_active(GTK_COMBO_BOX(app->fps_combo), app->fps == 30 ? 1 : 0);
     app->loading = FALSE;
 }
 
@@ -328,6 +330,8 @@ static gboolean load_current(App *app, gboolean quiet) {
         if (app->capture_backend_id < 0 || app->capture_backend_id > 3) app->capture_backend_id = 0;
         app->crf_setting = (int)json_object_get_int_member_with_default(config, "crf", 0);
         if (app->crf_setting < 0 || app->crf_setting > 51) app->crf_setting = 0;
+        app->fps = (int)json_object_get_int_member_with_default(config, "fps", 60);
+        if (app->fps != 30) app->fps = 60;
         app->camera_announce_enabled = json_object_get_boolean_member_with_default(
             config, "camera_announce", FALSE);
         app->camera_preview_enabled = json_object_get_boolean_member_with_default(
@@ -966,6 +970,29 @@ static void capture_backend_changed(GtkComboBox *combo, gpointer data) {
     set_status(app, "Capture backend updated — pipeline restarted", FALSE);
 }
 
+/* Stream frame rate (30/60 fps): sent live as set_quality {fps}
+   (persisted by the daemon). The encoder reads its fps at session
+   start, so a new value applies on the next GamePad reconnect. */
+static void fps_changed(GtkComboBox *combo, gpointer data) {
+    App *app = data;
+    if (app->loading) return;
+    int fps = gtk_combo_box_get_active(combo) == 1 ? 30 : 60;
+    if (fps == app->fps) return;
+    char request[96];
+    snprintf(request, sizeof request, "{\"op\":\"set_quality\",\"fps\":%d}", fps);
+    GError *error = NULL;
+    char *reply = ipc_request(request, &error);
+    if (!reply) {
+        set_status(app, error->message, TRUE);
+        g_clear_error(&error);
+        gtk_combo_box_set_active(combo, app->fps == 30 ? 1 : 0);
+        return;
+    }
+    g_free(reply);
+    app->fps = fps;
+    set_status(app, "Stream frame rate updated (applies on reconnect)", FALSE);
+}
+
 /* x264 CRF slider: same live-op pattern as bitrate — debounced, sent as
    set_quality {crf} (kbps keeps its current value daemon-side).
    Applies on the next pad reconnect. */
@@ -1034,6 +1061,12 @@ static GtkWidget *display_frame(App *app) {
         "X11 MIT-SHM", "X11 GetImage", "KMS scanout (CPU)", "KMS scanout (GPU/EGL)"
     };
     app->capture_backend = combo_text(backends, G_N_ELEMENTS(backends));
+    static const char *frame_rates[] = {"60 fps", "30 fps"};
+    app->fps_combo = combo_text(frame_rates, G_N_ELEMENTS(frame_rates));
+    gtk_widget_set_tooltip_text(app->fps_combo,
+        "Stream frame rate. 30 fps halves the encode workload and "
+        "bandwidth at the cost of motion smoothness. Applies on the "
+        "next GamePad reconnect.");
     gtk_widget_set_tooltip_text(app->capture_backend,
         "Screen capture path. X11 backends grab the X11 framebuffer; KMS "
         "backends read the DRM scanout directly (GPU-accelerated, needs "
@@ -1043,6 +1076,7 @@ static GtkWidget *display_frame(App *app) {
     g_signal_connect(app->bitrate, "value-changed", G_CALLBACK(bitrate_changed), app);
     g_signal_connect(app->crf, "value-changed", G_CALLBACK(crf_changed), app);
     g_signal_connect(app->capture_backend, "changed", G_CALLBACK(capture_backend_changed), app);
+    g_signal_connect(app->fps_combo, "changed", G_CALLBACK(fps_changed), app);
     grid_row(GTK_GRID(grid), 0, "Screen brightness", app->brightness);
     gtk_grid_attach(GTK_GRID(grid), app->brightness_value, 1, 1, 1, 1);
     grid_row(GTK_GRID(grid), 2, "Stream bitrate", app->bitrate);
@@ -1050,8 +1084,9 @@ static GtkWidget *display_frame(App *app) {
     grid_row(GTK_GRID(grid), 4, "x264 quality (CRF)", app->crf);
     gtk_grid_attach(GTK_GRID(grid), app->crf_value, 1, 5, 1, 1);
     grid_row(GTK_GRID(grid), 6, "Capture backend", app->capture_backend);
-    gtk_grid_attach(GTK_GRID(grid), app->microphone, 0, 7, 2, 1);
-    gtk_grid_attach(GTK_GRID(grid), app->volume, 0, 8, 2, 1);
+    grid_row(GTK_GRID(grid), 7, "Frame rate", app->fps_combo);
+    gtk_grid_attach(GTK_GRID(grid), app->microphone, 0, 8, 2, 1);
+    gtk_grid_attach(GTK_GRID(grid), app->volume, 0, 9, 2, 1);
     gtk_container_add(GTK_CONTAINER(frame), grid);
     return frame;
 }
@@ -1249,6 +1284,7 @@ static void app_activate(GtkApplication *application, gpointer data) {
     app->audio_pad_to_pc = defaults.audio_pad_to_pc; app->pad_volume_controls_pc = defaults.pad_volume_controls_pc;
     app->pad_brightness = -1;
     app->kbps = 0;
+    app->fps = defaults.fps;
     app->camera_announce_enabled = defaults.camera_announce;
     app->camera_preview_enabled = defaults.camera_preview;
     g_strlcpy(app->camera_device_path, defaults.camera_device,

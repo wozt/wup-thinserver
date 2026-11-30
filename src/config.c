@@ -15,6 +15,8 @@ const char *config_validate(const settings_t *s) {
         return "crf must be between 0 and 51";
     if (s->kbps < 0 || s->kbps > 50000)
         return "kbps must be between 0 and 50000";
+    if (s->fps != 30 && s->fps != 60)
+        return "fps must be 30 or 60";
     if (s->aspect < ASPECT_STRETCH || s->aspect > ASPECT_CROP)
         return "aspect must be 0 (stretch), 1 (letterbox) or 2 (crop)";
     if (s->input.mode != INMODE_GAMEPAD && s->input.mode != INMODE_KBMOUSE)
