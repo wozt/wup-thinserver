@@ -28,9 +28,12 @@ static const uint32_t wbtn_bit[WBTN_COUNT] = {
     WUPSTREAM_L3, WUPSTREAM_R3, WUPSTREAM_TV
 };
 
-/* evdev codes per button index (gamepad mode) */
+/* evdev codes per button index (gamepad mode). Face buttons use the
+   letter-equivalent evdev codes consumers expect (BTN_SOUTH=A bottom,
+   BTN_EAST=B right, BTN_NORTH=X, BTN_WEST=Y) — not raw Nintendo diamond
+   positions, which read as A/B swapped on Xbox-layout games. */
 static const uint16_t wbtn_evkey[WBTN_COUNT] = {
-    BTN_EAST, BTN_SOUTH, BTN_NORTH, BTN_WEST,          /* A B X Y: physical Nintendo positions */
+    BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST,          /* A B X Y */
     BTN_DPAD_LEFT, BTN_DPAD_RIGHT, BTN_DPAD_UP, BTN_DPAD_DOWN,
     BTN_TL2, BTN_TR2,                                   /* ZL ZR analog triggers -> digital */
     BTN_TL, BTN_TR,                                     /* L R shoulders */

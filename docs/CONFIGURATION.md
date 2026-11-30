@@ -102,11 +102,12 @@ All of it is configuration — nothing is hard-coded.
 
 Gamepad mode creates `WUP ThinServer Gamepad` with four signed evdev axes
 (`ABS_X`, `ABS_Y`, `ABS_RX`, `ABS_RY`, range −32767…32767) and the following
-buttons. The face buttons follow their physical Nintendo positions:
+buttons. The face buttons use the letter-equivalent evdev codes consumers
+expect (Xbox/SNES layout conventions):
 
 | GamePad control | Linux evdev code |
 |---|---|
-| A / B / X / Y | `BTN_EAST` / `BTN_SOUTH` / `BTN_NORTH` / `BTN_WEST` |
+| A / B / X / Y | `BTN_SOUTH` / `BTN_EAST` / `BTN_NORTH` / `BTN_WEST` |
 | L / R | `BTN_TL` / `BTN_TR` |
 | ZL / ZR | `BTN_TL2` / `BTN_TR2` |
 | L3 / R3 | `BTN_THUMBL` / `BTN_THUMBR` |
