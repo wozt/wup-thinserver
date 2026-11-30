@@ -295,10 +295,6 @@ static char *make_response(control_t *control, gboolean ok, const char *message,
         json_builder_add_int_value(b, control->settings->crf);
         json_builder_set_member_name(b, "fps");
         json_builder_add_int_value(b, control->settings->fps);
-        json_builder_set_member_name(b, "stream_w");
-        json_builder_add_int_value(b, control->settings->stream_w);
-        json_builder_set_member_name(b, "stream_h");
-        json_builder_add_int_value(b, control->settings->stream_h);
         json_builder_set_member_name(b, "capture_backend");
         json_builder_add_int_value(b, control->settings->capture_backend);
         json_builder_end_object(b);
@@ -458,22 +454,16 @@ static char *handle_request(control_t *control, const char *data, gssize length)
         JsonNode *kbps_node = json_object_get_member(request, "kbps");
         JsonNode *crf_node = json_object_get_member(request, "crf");
         JsonNode *fps_node = json_object_get_member(request, "fps");
-        JsonNode *sw_node = json_object_get_member(request, "stream_w");
-        JsonNode *sh_node = json_object_get_member(request, "stream_h");
-        if ((!kbps_node && !crf_node && !fps_node && !sw_node && !sh_node) ||
+        if ((!kbps_node && !crf_node && !fps_node) ||
             (kbps_node && (!JSON_NODE_HOLDS_VALUE(kbps_node) ||
              json_node_get_value_type(kbps_node) != G_TYPE_INT64)) ||
             (crf_node && (!JSON_NODE_HOLDS_VALUE(crf_node) ||
              json_node_get_value_type(crf_node) != G_TYPE_INT64)) ||
             (fps_node && (!JSON_NODE_HOLDS_VALUE(fps_node) ||
-             json_node_get_value_type(fps_node) != G_TYPE_INT64)) ||
-            (sw_node && (!JSON_NODE_HOLDS_VALUE(sw_node) ||
-             json_node_get_value_type(sw_node) != G_TYPE_INT64)) ||
-            (sh_node && (!JSON_NODE_HOLDS_VALUE(sh_node) ||
-             json_node_get_value_type(sh_node) != G_TYPE_INT64))) {
+             json_node_get_value_type(fps_node) != G_TYPE_INT64))) {
             g_object_unref(parser);
             return make_response(control, FALSE,
-                "kbps, crf, fps, stream_w and stream_h must be integers", FALSE);
+                "kbps, crf and fps must be integers", FALSE);
         }
         if (kbps_node) {
             int kbps = (int)json_node_get_int(kbps_node);
@@ -501,24 +491,6 @@ static char *handle_request(control_t *control, const char *data, gssize length)
                     "fps must be 30 or 60", FALSE);
             }
             candidate.fps = fps;
-        }
-        if (sw_node || sh_node) {
-            /* Resolution is sent as a pair: a lone dimension would leave the
-               other half of the previous size and produce a mismatched
-               frame. Missing member keeps its current value. */
-            int sw = sw_node ? (int)json_node_get_int(sw_node)
-                             : candidate.stream_w;
-            int sh = sh_node ? (int)json_node_get_int(sh_node)
-                             : candidate.stream_h;
-            if (sw < 16 || sw > 1920 || (sw & 1) ||
-                sh < 16 || sh > 1088 || (sh & 1)) {
-                g_object_unref(parser);
-                return make_response(control, FALSE,
-                    "stream_w/stream_h must be even, 16..1920 x 16..1088",
-                    FALSE);
-            }
-            candidate.stream_w = sw;
-            candidate.stream_h = sh;
         }
         candidate.custom_quality = 1;
     } else if (!strcmp(op, "set_capture_backend")) {

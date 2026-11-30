@@ -4,7 +4,6 @@
  * written, and at most one is published. The published frame is replaced,
  * not queued, keeping only the most recent available image. */
 #include "capture_async.h"
-#include "capture.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -12,7 +11,7 @@
 #include <string.h>
 #include <time.h>
 
-#define FRAME_BYTES ((size_t)wup_stream_w * wup_stream_h * 4)
+#define FRAME_BYTES ((size_t)854 * 480 * 4)
 /* WUP_V913_FEEDBACK_CAPTURE: let the video consumer clock the producer.
  * Legacy independent 59.94 Hz pacing: WUP_CAPTURE_DEMAND=0. */
 #define TARGET_INTERVAL (1.0 / 59.94)

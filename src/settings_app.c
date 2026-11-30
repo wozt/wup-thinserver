@@ -55,7 +55,6 @@ typedef struct {
     GtkWidget *brightness_value, *left_keys_box, *right_keys_box;
     GtkWidget *bitrate, *bitrate_value, *crf, *crf_value;
     GtkWidget *capture_backend, *fps_combo;
-    GtkWidget *res_combo, *res_w_spin, *res_h_spin;
     GtkWidget *stick_entries[8];
     GtkWidget *microphone, *volume;
     GtkWidget *camera_announce, *camera_preview, *camera_device;
@@ -68,7 +67,6 @@ typedef struct {
     int capture_backend_id; /* 0 MIT-SHM, 1 GetImage, 2 KMS CPU, 3 KMS EGL */
     int crf_setting;         /* x264 CRF, 0 = lossless */
     int fps;                 /* stream frame rate: 30 or 60 */
-    int stream_w, stream_h;  /* stream resolution in pixels */
     int camera_announce_enabled, camera_preview_enabled;
     char camera_device_path[128];
     char camera_preview_path[256];
@@ -82,8 +80,6 @@ typedef struct {
     guint crf_flush_id;
     gboolean loading;
 } App;
-
-static int res_preset_index(int w, int h);
 
 static const char *action_key(int action) {
     static const char *keys[] = {
@@ -305,10 +301,6 @@ static void widgets_from_config(App *app) {
     gtk_label_set_text(GTK_LABEL(app->crf_value), crf_text);
     gtk_combo_box_set_active(GTK_COMBO_BOX(app->capture_backend), app->capture_backend_id);
     gtk_combo_box_set_active(GTK_COMBO_BOX(app->fps_combo), app->fps == 30 ? 1 : 0);
-    gtk_spin_button_set_value(GTK_SPIN_BUTTON(app->res_w_spin), app->stream_w);
-    gtk_spin_button_set_value(GTK_SPIN_BUTTON(app->res_h_spin), app->stream_h);
-    gtk_combo_box_set_active(GTK_COMBO_BOX(app->res_combo),
-        res_preset_index(app->stream_w, app->stream_h));
     app->loading = FALSE;
 }
 
@@ -340,12 +332,6 @@ static gboolean load_current(App *app, gboolean quiet) {
         if (app->crf_setting < 0 || app->crf_setting > 51) app->crf_setting = 0;
         app->fps = (int)json_object_get_int_member_with_default(config, "fps", 60);
         if (app->fps != 30) app->fps = 60;
-        app->stream_w = (int)json_object_get_int_member_with_default(config, "stream_w", 854);
-        app->stream_h = (int)json_object_get_int_member_with_default(config, "stream_h", 480);
-        if (app->stream_w < 16 || app->stream_w > 1920 || (app->stream_w & 1) ||
-            app->stream_h < 16 || app->stream_h > 1088 || (app->stream_h & 1)) {
-            app->stream_w = 854; app->stream_h = 480;
-        }
         app->camera_announce_enabled = json_object_get_boolean_member_with_default(
             config, "camera_announce", FALSE);
         app->camera_preview_enabled = json_object_get_boolean_member_with_default(
@@ -1007,61 +993,6 @@ static void fps_changed(GtkComboBox *combo, gpointer data) {
     set_status(app, "Stream frame rate updated (applies on reconnect)", FALSE);
 }
 
-/* Stream resolution: preset (854x480 GamePad / 1280x720) or custom even
-   dimensions. Sent live as set_quality {stream_w, stream_h} (persisted by
-   the daemon); the encoder and capture pipeline pick it up on the next
-   GamePad reconnect, like fps and bitrate. */
-static int res_preset_index(int w, int h) {
-    if (w == 854 && h == 480) return 0;
-    if (w == 1280 && h == 720) return 1;
-    return 2;
-}
-
-static gboolean send_resolution(App *app, int w, int h) {
-    char request[128];
-    snprintf(request, sizeof request,
-        "{\"op\":\"set_quality\",\"stream_w\":%d,\"stream_h\":%d}", w, h);
-    GError *error = NULL;
-    char *reply = ipc_request(request, &error);
-    if (!reply) {
-        set_status(app, error->message, TRUE);
-        g_clear_error(&error);
-        return FALSE;
-    }
-    g_free(reply);
-    app->stream_w = w; app->stream_h = h;
-    set_status(app, "Stream resolution updated (applies on reconnect)", FALSE);
-    return TRUE;
-}
-
-static void resolution_changed(GtkComboBox *combo, gpointer data) {
-    App *app = data;
-    if (app->loading) return;
-    int idx = gtk_combo_box_get_active(combo);
-    if (idx < 0) return;
-    int w = 854, h = 480;
-    if (idx == 1) { w = 1280; h = 720; }
-    else if (idx == 2) {
-        w = (int)gtk_spin_button_get_value(GTK_SPIN_BUTTON(app->res_w_spin));
-        h = (int)gtk_spin_button_get_value(GTK_SPIN_BUTTON(app->res_h_spin));
-    }
-    if (w == app->stream_w && h == app->stream_h) return;
-    if (!send_resolution(app, w, h))
-        gtk_combo_box_set_active(combo,
-            res_preset_index(app->stream_w, app->stream_h));
-}
-
-static void res_dim_changed(GtkSpinButton *spin, gpointer data) {
-    App *app = data;
-    (void)spin;
-    if (app->loading) return;
-    if (gtk_combo_box_get_active(GTK_COMBO_BOX(app->res_combo)) != 2) return;
-    int w = (int)gtk_spin_button_get_value(GTK_SPIN_BUTTON(app->res_w_spin));
-    int h = (int)gtk_spin_button_get_value(GTK_SPIN_BUTTON(app->res_h_spin));
-    if (w == app->stream_w && h == app->stream_h) return;
-    send_resolution(app, w, h);
-}
-
 /* x264 CRF slider: same live-op pattern as bitrate — debounced, sent as
    set_quality {crf} (kbps keeps its current value daemon-side).
    Applies on the next pad reconnect. */
@@ -1132,20 +1063,6 @@ static GtkWidget *display_frame(App *app) {
     app->capture_backend = combo_text(backends, G_N_ELEMENTS(backends));
     static const char *frame_rates[] = {"60 fps", "30 fps"};
     app->fps_combo = combo_text(frame_rates, G_N_ELEMENTS(frame_rates));
-    static const char *res_presets[] = {"854x480 (GamePad)", "1280x720", "Custom"};
-    app->res_combo = combo_text(res_presets, G_N_ELEMENTS(res_presets));
-    app->res_w_spin = gtk_spin_button_new_with_range(16, 1920, 2);
-    app->res_h_spin = gtk_spin_button_new_with_range(16, 1088, 2);
-    gtk_spin_button_set_value(GTK_SPIN_BUTTON(app->res_w_spin), 854);
-    gtk_spin_button_set_value(GTK_SPIN_BUTTON(app->res_h_spin), 480);
-    GtkWidget *res_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-    gtk_box_pack_start(GTK_BOX(res_box), app->res_combo, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(res_box), app->res_w_spin, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(res_box), app->res_h_spin, FALSE, FALSE, 0);
-    gtk_widget_set_tooltip_text(app->res_combo,
-        "Stream resolution. 854x480 matches the GamePad screen; 720p gives "
-        "a sharper image at higher encode cost. Custom takes even W x H. "
-        "Applies on the next GamePad reconnect.");
     gtk_widget_set_tooltip_text(app->fps_combo,
         "Stream frame rate. 30 fps halves the encode workload and "
         "bandwidth at the cost of motion smoothness. Applies on the "
@@ -1160,9 +1077,6 @@ static GtkWidget *display_frame(App *app) {
     g_signal_connect(app->crf, "value-changed", G_CALLBACK(crf_changed), app);
     g_signal_connect(app->capture_backend, "changed", G_CALLBACK(capture_backend_changed), app);
     g_signal_connect(app->fps_combo, "changed", G_CALLBACK(fps_changed), app);
-    g_signal_connect(app->res_combo, "changed", G_CALLBACK(resolution_changed), app);
-    g_signal_connect(app->res_w_spin, "value-changed", G_CALLBACK(res_dim_changed), app);
-    g_signal_connect(app->res_h_spin, "value-changed", G_CALLBACK(res_dim_changed), app);
     grid_row(GTK_GRID(grid), 0, "Screen brightness", app->brightness);
     gtk_grid_attach(GTK_GRID(grid), app->brightness_value, 1, 1, 1, 1);
     grid_row(GTK_GRID(grid), 2, "Stream bitrate", app->bitrate);
@@ -1171,9 +1085,8 @@ static GtkWidget *display_frame(App *app) {
     gtk_grid_attach(GTK_GRID(grid), app->crf_value, 1, 5, 1, 1);
     grid_row(GTK_GRID(grid), 6, "Capture backend", app->capture_backend);
     grid_row(GTK_GRID(grid), 7, "Frame rate", app->fps_combo);
-    grid_row(GTK_GRID(grid), 8, "Resolution", res_box);
-    gtk_grid_attach(GTK_GRID(grid), app->microphone, 0, 9, 2, 1);
-    gtk_grid_attach(GTK_GRID(grid), app->volume, 0, 10, 2, 1);
+    gtk_grid_attach(GTK_GRID(grid), app->microphone, 0, 8, 2, 1);
+    gtk_grid_attach(GTK_GRID(grid), app->volume, 0, 9, 2, 1);
     gtk_container_add(GTK_CONTAINER(frame), grid);
     return frame;
 }
@@ -1372,7 +1285,6 @@ static void app_activate(GtkApplication *application, gpointer data) {
     app->pad_brightness = -1;
     app->kbps = 0;
     app->fps = defaults.fps;
-    app->stream_w = defaults.stream_w; app->stream_h = defaults.stream_h;
     app->camera_announce_enabled = defaults.camera_announce;
     app->camera_preview_enabled = defaults.camera_preview;
     g_strlcpy(app->camera_device_path, defaults.camera_device,

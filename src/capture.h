@@ -6,9 +6,8 @@
 #include <xcb/shm.h>
 #include <libswscale/swscale.h>
 
-/* Direct X11 capture (MIT-SHM) -> libswscale -> BGRA WxH (wup_stream_w/h,
-   default 854x480). No ffmpeg: freshest frame grabbed before wupstream_frame(). */
-extern int wup_stream_w, wup_stream_h;
+/* Direct X11 capture (MIT-SHM) -> libswscale -> BGRA 854x480.
+   No ffmpeg: the freshest frame is grabbed right before wupstream_frame(). */
 typedef struct {
     Display *dpy;
     Drawable drawable;          /* root window or client window */
