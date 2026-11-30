@@ -750,9 +750,11 @@ void input_dispatch(input_ctx_t *ctx, const settings_t *s, const wupstream_input
             uinput_emit(ctx, EV_KEY, wbtn_evkey[i], (buttons & wbtn_bit[i]) ? 1 : 0);
             changed = 1;
         }
-        /* sticks */
-        int lx = scale_stick(in->lx, dz), ly = scale_stick(in->ly, dz);
-        int rx = scale_stick(in->rx, dz), ry = scale_stick(in->ry, dz);
+        /* sticks: the report's Y axes are up-positive while the evdev
+           gamepad convention is down-positive — negate once here, same
+           as the kb/mouse pointer path. invert_y still flips on top. */
+        int lx = scale_stick(in->lx, dz), ly = -scale_stick(in->ly, dz);
+        int rx = scale_stick(in->rx, dz), ry = -scale_stick(in->ry, dz);
         if (ic->invert_y) { ly = -ly; ry = -ry; }
         /* gyro -> right stick (gamepad mode): proportional to rotation speed */
         if (ic->gyro_mode == GYRO_STICK) {
