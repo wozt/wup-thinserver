@@ -95,7 +95,7 @@ static double v98_clock(void) {
 
 static void apply_quality_env(const settings_t *s) {
     char v[64];
-    snprintf(v, sizeof v, "%d", s->crf > 0 ? s->crf : 18);
+    snprintf(v, sizeof v, "%d", s->crf);
     setenv("WUPSTREAM_CRF", v, 1);
     snprintf(v, sizeof v, "%d", s->kbps > 0 ? s->kbps : 10000);
     setenv("WUPSTREAM_KBPS", v, 1);

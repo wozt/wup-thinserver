@@ -444,22 +444,40 @@ static char *handle_request(control_t *control, const char *data, gssize length)
         candidate.pad_brightness_revision =
             control->settings->pad_brightness_revision + 1;
     } else if (!strcmp(op, "set_quality")) {
-        /* Stream bitrate cap (kbps) for the next session: libwupstream reads
-           WUPSTREAM_KBPS once at wupstream_open, so a live change applies on
-           the next pad reconnect, not mid-stream. */
-        JsonNode *node = json_object_get_member(request, "kbps");
-        if (!node || !JSON_NODE_HOLDS_VALUE(node) ||
-            json_node_get_value_type(node) != G_TYPE_INT64) {
-            g_object_unref(parser);
-            return make_response(control, FALSE, "kbps must be an integer", FALSE);
-        }
-        int kbps = (int)json_node_get_int(node);
-        if (kbps < 0 || kbps > 50000) {
+        /* Stream quality for the next session: libwupstream reads
+           WUPSTREAM_KBPS / WUPSTREAM_CRF once at wupstream_open, so a live
+           change applies on the next pad reconnect, not mid-stream.
+           Either member may be sent alone; absent fields keep their
+           current value. */
+        JsonNode *kbps_node = json_object_get_member(request, "kbps");
+        JsonNode *crf_node = json_object_get_member(request, "crf");
+        if ((!kbps_node && !crf_node) ||
+            (kbps_node && (!JSON_NODE_HOLDS_VALUE(kbps_node) ||
+             json_node_get_value_type(kbps_node) != G_TYPE_INT64)) ||
+            (crf_node && (!JSON_NODE_HOLDS_VALUE(crf_node) ||
+             json_node_get_value_type(crf_node) != G_TYPE_INT64))) {
             g_object_unref(parser);
             return make_response(control, FALSE,
-                "kbps must be between 0 (auto) and 50000", FALSE);
+                "kbps and crf must be integers", FALSE);
         }
-        candidate.kbps = kbps;
+        if (kbps_node) {
+            int kbps = (int)json_node_get_int(kbps_node);
+            if (kbps < 0 || kbps > 50000) {
+                g_object_unref(parser);
+                return make_response(control, FALSE,
+                    "kbps must be between 0 (auto) and 50000", FALSE);
+            }
+            candidate.kbps = kbps;
+        }
+        if (crf_node) {
+            int crf = (int)json_node_get_int(crf_node);
+            if (crf < 0 || crf > 51) {
+                g_object_unref(parser);
+                return make_response(control, FALSE,
+                    "crf must be between 0 and 51", FALSE);
+            }
+            candidate.crf = crf;
+        }
         candidate.custom_quality = 1;
     } else if (!strcmp(op, "set_capture_backend")) {
         /* Capture backend (0 MIT-SHM, 1 GetImage, 2 KMS CPU, 3 KMS EGL).

@@ -51,7 +51,7 @@ void settings_defaults(settings_t *s) {
     s->aspect = ASPECT_LETTERBOX;
     s->capture_backend = 0;
     s->cursor_visible = 1;
-    s->crf = 18;
+    s->crf = 0;
     s->kbps = 10000;
     s->gop = 0;
     s->pad_brightness = -1;

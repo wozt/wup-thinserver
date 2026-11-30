@@ -53,7 +53,7 @@ typedef struct {
     GtkWidget *mode, *mode_status, *conn_status, *deadzone, *sensitivity, *invert_y, *touch_mouse;
     GtkWidget *gyro_mode, *gyro_sens, *left_mode, *right_mode, *brightness;
     GtkWidget *brightness_value, *left_keys_box, *right_keys_box;
-    GtkWidget *bitrate, *bitrate_value;
+    GtkWidget *bitrate, *bitrate_value, *crf, *crf_value;
     GtkWidget *capture_backend;
     GtkWidget *stick_entries[8];
     GtkWidget *microphone, *volume;
@@ -65,6 +65,7 @@ typedef struct {
     int pad_brightness;      /* -1 auto, 1..6 discrete levels */
     int kbps;                /* stream bitrate cap, 0 = encoder default */
     int capture_backend_id; /* 0 MIT-SHM, 1 GetImage, 2 KMS CPU, 3 KMS EGL */
+    int crf_setting;         /* x264 CRF, 0 = lossless */
     int camera_announce_enabled, camera_preview_enabled;
     char camera_device_path[128];
     char camera_preview_path[256];
@@ -75,6 +76,7 @@ typedef struct {
     gboolean camera_pixels_valid;
     guint brightness_flush;  /* debounce id for live slider changes */
     guint bitrate_flush;
+    guint crf_flush_id;
     gboolean loading;
 } App;
 
@@ -291,6 +293,11 @@ static void widgets_from_config(App *app) {
     snprintf(kbps_text, sizeof kbps_text, "%d kbps%s", kbps,
              app->kbps == 0 ? " (auto)" : "");
     gtk_label_set_text(GTK_LABEL(app->bitrate_value), kbps_text);
+    int crf = app->crf_setting;
+    gtk_range_set_value(GTK_RANGE(app->crf), crf);
+    char crf_text[48];
+    snprintf(crf_text, sizeof crf_text, "CRF %d", crf);
+    gtk_label_set_text(GTK_LABEL(app->crf_value), crf_text);
     gtk_combo_box_set_active(GTK_COMBO_BOX(app->capture_backend), app->capture_backend_id);
     app->loading = FALSE;
 }
@@ -319,6 +326,8 @@ static gboolean load_current(App *app, gboolean quiet) {
         if (app->kbps < 0 || app->kbps > 50000) app->kbps = 0;
         app->capture_backend_id = (int)json_object_get_int_member_with_default(config, "capture_backend", 0);
         if (app->capture_backend_id < 0 || app->capture_backend_id > 3) app->capture_backend_id = 0;
+        app->crf_setting = (int)json_object_get_int_member_with_default(config, "crf", 0);
+        if (app->crf_setting < 0 || app->crf_setting > 51) app->crf_setting = 0;
         app->camera_announce_enabled = json_object_get_boolean_member_with_default(
             config, "camera_announce", FALSE);
         app->camera_preview_enabled = json_object_get_boolean_member_with_default(
@@ -957,6 +966,40 @@ static void capture_backend_changed(GtkComboBox *combo, gpointer data) {
     set_status(app, "Capture backend updated — pipeline restarted", FALSE);
 }
 
+/* x264 CRF slider: same live-op pattern as bitrate — debounced, sent as
+   set_quality {crf} (kbps keeps its current value daemon-side).
+   Applies on the next pad reconnect. */
+static gboolean crf_flush(gpointer data) {
+    App *app = data; app->crf_flush_id = 0;
+    int crf = (int)gtk_range_get_value(GTK_RANGE(app->crf));
+    if (crf == app->crf_setting) return G_SOURCE_REMOVE;
+    char request[128];
+    snprintf(request, sizeof request, "{\"op\":\"set_quality\",\"crf\":%d}", crf);
+    GError *error = NULL;
+    char *reply = ipc_request(request, &error);
+    if (!reply) {
+        set_status(app, error->message, TRUE);
+        g_clear_error(&error);
+        gtk_range_set_value(GTK_RANGE(app->crf), app->crf_setting);
+        return G_SOURCE_REMOVE;
+    }
+    g_free(reply);
+    app->crf_setting = crf;
+    set_status(app, "Stream quality updated (applies on reconnect)", FALSE);
+    return G_SOURCE_REMOVE;
+}
+
+static void crf_changed(GtkRange *range, gpointer data) {
+    App *app = data;
+    if (app->loading) return;
+    int crf = (int)gtk_range_get_value(range);
+    char text[48];
+    snprintf(text, sizeof text, "CRF %d", crf);
+    gtk_label_set_text(GTK_LABEL(app->crf_value), text);
+    if (app->crf_flush_id) g_source_remove(app->crf_flush_id);
+    app->crf_flush_id = g_timeout_add(400, crf_flush, app);
+}
+
 static GtkWidget *display_frame(App *app) {
     GtkWidget *frame = frame_new("video-display-symbolic", "Display & audio");
     GtkWidget *grid = gtk_grid_new(); gtk_grid_set_row_spacing(GTK_GRID(grid), 3); gtk_grid_set_column_spacing(GTK_GRID(grid), 6);
@@ -976,6 +1019,15 @@ static GtkWidget *display_frame(App *app) {
     gtk_scale_add_mark(GTK_SCALE(app->bitrate), 10000, GTK_POS_BOTTOM, "10M");
     app->bitrate_value = gtk_label_new("10000 kbps");
     gtk_widget_set_halign(app->bitrate_value, GTK_ALIGN_START);
+    app->crf = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 51, 1);
+    gtk_scale_set_draw_value(GTK_SCALE(app->crf), FALSE);
+    gtk_scale_set_value_pos(GTK_SCALE(app->crf), GTK_POS_RIGHT);
+    gtk_scale_add_mark(GTK_SCALE(app->crf), 0, GTK_POS_BOTTOM, "0");
+    gtk_scale_add_mark(GTK_SCALE(app->crf), 18, GTK_POS_BOTTOM, "18");
+    gtk_scale_add_mark(GTK_SCALE(app->crf), 28, GTK_POS_BOTTOM, "28");
+    gtk_scale_add_mark(GTK_SCALE(app->crf), 51, GTK_POS_BOTTOM, "51");
+    app->crf_value = gtk_label_new("CRF 0");
+    gtk_widget_set_halign(app->crf_value, GTK_ALIGN_START);
     app->microphone = check_wrapped("Forward GamePad microphone");
     app->volume = check_wrapped("Physical volume slider controls session audio");
     static const char *backends[] = {
@@ -989,14 +1041,17 @@ static GtkWidget *display_frame(App *app) {
     gtk_widget_set_hexpand(grid, TRUE);
     g_signal_connect(app->brightness, "value-changed", G_CALLBACK(brightness_changed), app);
     g_signal_connect(app->bitrate, "value-changed", G_CALLBACK(bitrate_changed), app);
+    g_signal_connect(app->crf, "value-changed", G_CALLBACK(crf_changed), app);
     g_signal_connect(app->capture_backend, "changed", G_CALLBACK(capture_backend_changed), app);
     grid_row(GTK_GRID(grid), 0, "Screen brightness", app->brightness);
     gtk_grid_attach(GTK_GRID(grid), app->brightness_value, 1, 1, 1, 1);
     grid_row(GTK_GRID(grid), 2, "Stream bitrate", app->bitrate);
     gtk_grid_attach(GTK_GRID(grid), app->bitrate_value, 1, 3, 1, 1);
-    grid_row(GTK_GRID(grid), 4, "Capture backend", app->capture_backend);
-    gtk_grid_attach(GTK_GRID(grid), app->microphone, 0, 5, 2, 1);
-    gtk_grid_attach(GTK_GRID(grid), app->volume, 0, 6, 2, 1);
+    grid_row(GTK_GRID(grid), 4, "x264 quality (CRF)", app->crf);
+    gtk_grid_attach(GTK_GRID(grid), app->crf_value, 1, 5, 1, 1);
+    grid_row(GTK_GRID(grid), 6, "Capture backend", app->capture_backend);
+    gtk_grid_attach(GTK_GRID(grid), app->microphone, 0, 7, 2, 1);
+    gtk_grid_attach(GTK_GRID(grid), app->volume, 0, 8, 2, 1);
     gtk_container_add(GTK_CONTAINER(frame), grid);
     return frame;
 }

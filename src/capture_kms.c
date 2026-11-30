@@ -306,11 +306,19 @@ wup_kms_t *wup_kms_open(const char *output,int sw,int sh,int sx,int sy,int x,int
     if(k->fd<0) goto bad;
     if(helper_start(k)) goto bad;
     if(!gpu) {
+        /* vc4 exposes no render node for the display device: fall back to
+         * the primary node, which still supports dumb-buffer DMA-BUF
+         * imports and CPU mappings. */
+        int gbm_fd = -1;
         char *node=drmGetRenderDeviceNameFromFd(k->fd);
-        if(!node) goto bad;
-        k->cpu_render_fd=open(node,O_RDWR|O_CLOEXEC);free(node);
-        if(k->cpu_render_fd<0) goto bad;
-        k->gbm=gbm_create_device(k->cpu_render_fd);if(!k->gbm) goto bad;
+        if(node) {
+            gbm_fd=open(node,O_RDWR|O_CLOEXEC);free(node);
+            if(gbm_fd<0) fprintf(stderr,"[capture] KMS CPU render node open failed: %s\n",strerror(errno));
+        }
+        if(gbm_fd<0) gbm_fd=k->fd;
+        k->gbm=gbm_create_device(gbm_fd);
+        if(!k->gbm) { fprintf(stderr,"[capture] KMS CPU GBM device creation failed\n"); goto bad; }
+        if(gbm_fd!=k->fd) k->cpu_render_fd=gbm_fd;
     }
     drmModeFB2 *fb=NULL; int prime[4], planes;
     if(export_frame(k,&fb,prime,&planes)) goto bad;
