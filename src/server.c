@@ -730,7 +730,7 @@ static void *server_thread(void *arg) {
             }
 
             /* canonical loop order: input -> frame -> audio */
-            int submit_frame = s->fps != 30 || !frame_skip;
+            int submit_frame = (s->fps != 30 || !frame_skip) && !wupstream_behind(pad);
             if (s->fps == 30) frame_skip = !frame_skip;
             if (submit_frame) {
             double frame_beg = v98_clock();
@@ -780,7 +780,7 @@ static void *server_thread(void *arg) {
                 sample_capture_ms = sample_x11_ms = sample_scale_ms = sample_frame_ms = 0.0;
                 sample_since = frame_end;
             }
-            }
+            } else usleep(1000);   /* not submitting (30 fps off-beat or encoder behind): don't spin */
 
             /* audio PC -> pad: paced by WALL CLOCK, not by video frames —
                a dropped/hitched frame must not starve the pad's speaker
