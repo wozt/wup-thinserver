@@ -189,7 +189,7 @@ static int apply_desktop_mode(int mode) {
             if (run_capture(buf, sizeof buf, tools[i]) != 0) continue;
             char *p = strstr(buf, "Modeline \"");
             if (!p) continue;
-            p += 9;
+            p = strchr(p, '"') + 1;   /* skip 'Modeline "' */
             char *e = strchr(p, '"');
             if (!e) continue;
             size_t nl = (size_t)(e - p);
