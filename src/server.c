@@ -164,8 +164,10 @@ static int desktop_mode_current(int *mode) {
     for (char *save = NULL, *l = strtok_r(out, "\n", &save); l;
          l = strtok_r(NULL, "\n", &save)) {
         if (strncmp(l, o, olen) || l[olen] != ' ') continue;
-        if (strstr(l, "1280x720")) { *mode = 720; return 0; }
-        if (strstr(l, "854x4"))   { *mode = 480; return 0; }
+        /* match the running mode's geometry ("WxH+X+Y"): gtf names may differ
+           from the nominal size (856x480 for "854x480", 1280x720_60.00) */
+        if (strstr(l, "x720+"))  { *mode = 720; return 0; }
+        if (strstr(l, "x480+"))  { *mode = 480; return 0; }
         *mode = 0; return 0;
     }
     return -1;
@@ -177,13 +179,20 @@ static int apply_desktop_mode(int mode) {
     if (desktop_mode_current(&cur) != 0 || cur == mode) return cur == mode ? 0 : -1;
     char cmd[1024];
     const char *o = kms_output_name();
-    if (mode == 720) {
-        snprintf(cmd, sizeof cmd, "xrandr --output %s --mode 1280x720", o);
-    } else {
-        /* 854x480 has no standard mode: synthesize the modeline like
-           wup-display-mode (cvt first, gtf fallback). */
+    const char *std = mode == 720 ? "1280x720" : "854x480";
+    const char *dims = mode == 720 ? "1280 720" : "854 480";
+    snprintf(cmd, sizeof cmd, "xrandr --output %s --mode %s", o, std);
+    if (system(cmd) == 0) {
+        fprintf(stderr, "[display] desktop mode -> %s (ok)\n", std);
+        return 0;
+    }
+    /* No such mode on this output: synthesize the modeline like
+       wup-display-mode (cvt first, gtf fallback). */
+    {
         char name[64] = "", args[512] = "";
-        static const char *tools[] = { "cvt 854 480 60", "gtf 854 480 60" };
+        char tools[2][32];
+        snprintf(tools[0], sizeof tools[0], "cvt %s 60", dims);
+        snprintf(tools[1], sizeof tools[1], "gtf %s 60", dims);
         for (int i = 0; i < 2 && !name[0]; i++) {
             static char buf[8192];
             if (run_capture(buf, sizeof buf, tools[i]) != 0) continue;
@@ -209,8 +218,7 @@ static int apply_desktop_mode(int mode) {
     }
     int rc = system(cmd);
     fprintf(stderr, "[display] desktop mode -> %s (%s)\n",
-            mode == 720 ? "1280x720" : "854x480",
-            rc == 0 ? "ok" : "xrandr failed");
+            std, rc == 0 ? "ok" : "xrandr failed");
     return rc;
 }
 
