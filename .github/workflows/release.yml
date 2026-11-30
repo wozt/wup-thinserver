@@ -238,9 +238,9 @@ jobs:
           if [ -n "$PREV_TAG" ]; then
             pats=()
             [ "$NATIVE" != "true" ] && pats+=(
-              -p 'wup-thinserver_*_amd64.deb' -p 'wup-thinserver_*_arm64.deb'
+              -p 'wup-thinserver_*_amd64.deb' -p 'wup-thinserver_*_arm64_rpi4.deb'
               -p 'wup-thinserver-*-amd64.zip' -p 'wup-thinserver-*-amd64.AppImage'
-              -p 'wup-thinserver-*-arm64.zip' -p 'wup-thinserver-*-arm64.AppImage')
+              -p 'wup-thinserver-*-arm64-rpi4.zip' -p 'wup-thinserver-*-arm64-rpi4.AppImage')
             if [ "${#pats[@]}" -gt 0 ]; then
               gh release download "$PREV_TAG" "${pats[@]}" -D prev --clobber
             fi

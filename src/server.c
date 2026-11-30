@@ -93,6 +93,25 @@ static double v98_clock(void) {
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 
+/* Raspberry Pi 4 (Cortex-A72) benefits from x264 frame-level threading;
+ * other targets keep the single-thread low-latency preset. Detected at
+ * runtime so one arm64 binary serves every ARM board. */
+static int is_raspberry_pi(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        cached = 0;
+        char model[256];
+        FILE *f = fopen("/proc/device-tree/model", "r");
+        if (f) {
+            size_t n = fread(model, 1, sizeof model - 1, f);
+            fclose(f);
+            model[n] = 0;
+            if (strstr(model, "Raspberry Pi")) cached = 1;
+        }
+    }
+    return cached;
+}
+
 static void apply_quality_env(const settings_t *s) {
     char v[64];
     snprintf(v, sizeof v, "%d", s->crf);
@@ -101,9 +120,13 @@ static void apply_quality_env(const settings_t *s) {
     setenv("WUPSTREAM_KBPS", v, 1);
     /* low latency: libwupstream already presets veryfast+zerolatency;
        we additionally force no B-frames and zero lookahead explicitly */
-    char x264[160] = "";
-    if (s->low_latency)
-        snprintf(x264, sizeof x264, "bframes=0:rc-lookahead=0:sync-lookahead=0:sliced-threads=1");
+    char x264[192] = "";
+    if (s->low_latency) {
+        if (is_raspberry_pi())
+            snprintf(x264, sizeof x264, "bframes=0:rc-lookahead=0:sync-lookahead=0:sliced-threads=0:threads=4");
+        else
+            snprintf(x264, sizeof x264, "bframes=0:rc-lookahead=0:sync-lookahead=0:sliced-threads=1");
+    }
     /* WUP_V913_GOP_ZERO: no explicit keyint override.
      * The pad requests IDRs itself; forcing periodic GOP corrupts video. */
     if (x264[0]) setenv("WUPSTREAM_X264", x264, 1);

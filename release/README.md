@@ -8,9 +8,9 @@ Pick the artifact that matches your target:
 
 | Artifact | Target | Contents |
 |---|---|---|
-| `wup-thinserver-<ver>-<arch>.zip` | Debian 13-family PC | Native installer bundle |
-| `wup-thinserver_<ver>_<arch>.deb` | Debian 13 (amd64/arm64), incl. Raspberry Pi OS Desktop | APT package |
-| `wup-thinserver-<ver>-<arch>.AppImage` | Any Linux desktop | Settings app + daemon binaries |
+| `wup-thinserver-<ver>-<arch>.zip` (`-arm64-rpi4` for arm64) | Debian 13-family PC | Native installer bundle |
+| `wup-thinserver_<ver>_<arch>.deb` (`_arm64_rpi4` for arm64) | Debian 13 (amd64/arm64), incl. Raspberry Pi OS Desktop | APT package |
+| `wup-thinserver-<ver>-<arch>.AppImage` (`-arm64-rpi4` for arm64) | Any Linux desktop | Settings app + daemon binaries |
 | `docker-compose.yml` | Docker host | Container deployment (ghcr.io image) |
 
 Every artifact ships `.sha256` files for local builds; GitHub releases
@@ -22,11 +22,11 @@ sha256sum -c SHA256SUMS
 
 ## Raspberry Pi OS Desktop (arm64)
 
-The ARM64 `.deb` is the supported path on a Pi 4 (or any arm64 board)
-running official **Raspberry Pi OS Desktop 64-bit**:
+The ARM64 `.deb` (suffixed `_arm64_rpi4`) is the supported path on a
+Pi 4 running official **Raspberry Pi OS Desktop 64-bit**:
 
 ```sh
-sudo apt install ./wup-thinserver_<ver>_arm64.deb
+sudo apt install ./wup-thinserver_<ver>_arm64_rpi4.deb
 ```
 
 1. Log in to the Pi desktop. **Choose the "Raspberry Pi X11" session** at

@@ -29,7 +29,9 @@ die() { printf '\033[1;31m[package-native] ERROR:\033[0m %s\n' "$*" >&2; exit 1;
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
-PKG="$STAGE/wup-thinserver-$VERSION-$ARCH"
+# arm64 bundles target Raspberry Pi OS — suffix them -rpi4.
+SLUG="$ARCH"; [ "$ARCH" = arm64 ] && SLUG="arm64-rpi4"
+PKG="$STAGE/wup-thinserver-$VERSION-$SLUG"
 mkdir -p "$PKG/source/scripts" "$PKG/source/provisioning/packages" \
          "$PKG/source/packaging/systemd" "$PKG/source/packaging/xdg" \
          "$PKG/prebuilt"
@@ -90,7 +92,7 @@ EOF
 chmod 0755 "$PKG/install.sh"
 
 cat > "$PKG/README.md" <<EOF
-# WUP ThinServer $VERSION ($ARCH)
+# WUP ThinServer $VERSION ($SLUG)
 
 Streamed desktop for the Wii U GamePad ThinClient.
 
@@ -121,7 +123,7 @@ EOF
 
 # --- zip -----------------------------------------------------------------------
 mkdir -p "$OUTDIR"
-ZIP="$OUTDIR/wup-thinserver-$VERSION-$ARCH.zip"
+ZIP="$OUTDIR/wup-thinserver-$VERSION-$SLUG.zip"
 rm -f "$ZIP"
 python3 - "$PKG" "$ZIP" <<'PY'
 import os, sys, zipfile

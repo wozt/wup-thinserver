@@ -291,7 +291,7 @@ gamepad, persistent settings path. See docs/CONFIGURATION.md.
 The ARM64 `.deb` installs on Raspberry Pi OS Desktop 64-bit the same way:
 
 ```sh
-sudo apt install ./wup-thinserver_<ver>_arm64.deb
+sudo apt install ./wup-thinserver_<ver>_arm64_rpi4.deb
 ```
 
 Then **log in with an X11 session**: at the login screen choose the

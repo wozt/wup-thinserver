@@ -164,7 +164,10 @@ EOF
 chmod 0755 "$DEBIAN/prerm"
 
 mkdir -p "$OUTDIR"
-DEB="$OUTDIR/wup-thinserver_${VERSION}_${ARCH}.deb"
+# arm64 packages target Raspberry Pi OS — mark them so they cannot be
+# mistaken for a generic arm64 build.
+PKGARCH="$ARCH"; [ "$ARCH" = arm64 ] && PKGARCH="arm64_rpi4"
+DEB="$OUTDIR/wup-thinserver_${VERSION}_${PKGARCH}.deb"
 rm -f "$DEB"
 dpkg-deb --root-owner-group --build "$PKGROOT" "$DEB" >/dev/null
 log "package: $DEB"

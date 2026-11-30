@@ -156,7 +156,9 @@ for pattern in 'libEGL*.so*' 'libGLES*.so*' 'libGL*.so*' 'libgbm.so*' \
     exclude+=("--exclude-library=$pattern")
 done
 
-OUTPUT="$OUTDIR/wup-thinserver-$VERSION-$ARCH.AppImage"
+# arm64 AppImages target Raspberry Pi OS — suffix them -rpi4.
+SLUG="$ARCH"; [ "$ARCH" = arm64 ] && SLUG="arm64-rpi4"
+OUTPUT="$OUTDIR/wup-thinserver-$VERSION-$SLUG.AppImage"
 export APPIMAGE_EXTRACT_AND_RUN=1
 # linuxdeploy names the output after the desktop entry and writes it to the
 # current directory — run it inside OUTDIR and normalize the name after.
