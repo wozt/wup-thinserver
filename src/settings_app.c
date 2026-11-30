@@ -54,7 +54,7 @@ typedef struct {
     GtkWidget *gyro_mode, *gyro_sens, *left_mode, *right_mode, *brightness;
     GtkWidget *brightness_value, *left_keys_box, *right_keys_box;
     GtkWidget *bitrate, *bitrate_value, *crf, *crf_value;
-    GtkWidget *capture_backend, *fps_combo;
+    GtkWidget *capture_backend, *fps_combo, *desktop_combo;
     GtkWidget *stick_entries[8];
     GtkWidget *microphone, *volume;
     GtkWidget *camera_announce, *camera_preview, *camera_device;
@@ -67,6 +67,7 @@ typedef struct {
     int capture_backend_id; /* 0 MIT-SHM, 1 GetImage, 2 KMS CPU, 3 KMS EGL */
     int crf_setting;         /* x264 CRF, 0 = lossless */
     int fps;                 /* stream frame rate: 30 or 60 */
+    int desktop_res;         /* KMS desktop mode: 720 or 480 */
     int camera_announce_enabled, camera_preview_enabled;
     char camera_device_path[128];
     char camera_preview_path[256];
@@ -301,6 +302,8 @@ static void widgets_from_config(App *app) {
     gtk_label_set_text(GTK_LABEL(app->crf_value), crf_text);
     gtk_combo_box_set_active(GTK_COMBO_BOX(app->capture_backend), app->capture_backend_id);
     gtk_combo_box_set_active(GTK_COMBO_BOX(app->fps_combo), app->fps == 30 ? 1 : 0);
+    gtk_combo_box_set_active(GTK_COMBO_BOX(app->desktop_combo),
+        app->desktop_res == 480 ? 1 : 0);
     app->loading = FALSE;
 }
 
@@ -332,6 +335,8 @@ static gboolean load_current(App *app, gboolean quiet) {
         if (app->crf_setting < 0 || app->crf_setting > 51) app->crf_setting = 0;
         app->fps = (int)json_object_get_int_member_with_default(config, "fps", 60);
         if (app->fps != 30) app->fps = 60;
+        app->desktop_res = (int)json_object_get_int_member_with_default(config, "desktop_res", 720);
+        if (app->desktop_res != 480) app->desktop_res = 720;
         app->camera_announce_enabled = json_object_get_boolean_member_with_default(
             config, "camera_announce", FALSE);
         app->camera_preview_enabled = json_object_get_boolean_member_with_default(
@@ -993,6 +998,30 @@ static void fps_changed(GtkComboBox *combo, gpointer data) {
     set_status(app, "Stream frame rate updated (applies on reconnect)", FALSE);
 }
 
+/* KMS desktop resolution (1280x720 / 854x480): the pad stream always
+   stays 480p — capture scales the desktop into it. Sent live as
+   set_display_mode; the daemon flips the CRTC mode and rebuilds the
+   capture pipeline immediately (KMS backends only). */
+static void desktop_mode_changed(GtkComboBox *combo, gpointer data) {
+    App *app = data;
+    if (app->loading) return;
+    int mode = gtk_combo_box_get_active(combo) == 1 ? 480 : 720;
+    if (mode == app->desktop_res) return;
+    char request[96];
+    snprintf(request, sizeof request, "{\"op\":\"set_display_mode\",\"mode\":%d}", mode);
+    GError *error = NULL;
+    char *reply = ipc_request(request, &error);
+    if (!reply) {
+        set_status(app, error->message, TRUE);
+        g_clear_error(&error);
+        gtk_combo_box_set_active(combo, app->desktop_res == 480 ? 1 : 0);
+        return;
+    }
+    g_free(reply);
+    app->desktop_res = mode;
+    set_status(app, "Desktop resolution updated", FALSE);
+}
+
 /* x264 CRF slider: same live-op pattern as bitrate — debounced, sent as
    set_quality {crf} (kbps keeps its current value daemon-side).
    Applies on the next pad reconnect. */
@@ -1063,10 +1092,17 @@ static GtkWidget *display_frame(App *app) {
     app->capture_backend = combo_text(backends, G_N_ELEMENTS(backends));
     static const char *frame_rates[] = {"60 fps", "30 fps"};
     app->fps_combo = combo_text(frame_rates, G_N_ELEMENTS(frame_rates));
+    static const char *desktop_modes[] = {"1280x720", "854x480"};
+    app->desktop_combo = combo_text(desktop_modes, G_N_ELEMENTS(desktop_modes));
     gtk_widget_set_tooltip_text(app->fps_combo,
         "Stream frame rate. 30 fps halves the encode workload and "
         "bandwidth at the cost of motion smoothness. Applies on the "
         "next GamePad reconnect.");
+    gtk_widget_set_tooltip_text(app->desktop_combo,
+        "KMS desktop resolution captured and scaled to the 480p pad "
+        "stream. 854x480 matches the GamePad 1:1 (no scaling); 720p "
+        "gives a sharper source at higher capture cost. KMS backends "
+        "only; applies immediately.");
     gtk_widget_set_tooltip_text(app->capture_backend,
         "Screen capture path. X11 backends grab the X11 framebuffer; KMS "
         "backends read the DRM scanout directly (GPU-accelerated, needs "
@@ -1077,6 +1113,7 @@ static GtkWidget *display_frame(App *app) {
     g_signal_connect(app->crf, "value-changed", G_CALLBACK(crf_changed), app);
     g_signal_connect(app->capture_backend, "changed", G_CALLBACK(capture_backend_changed), app);
     g_signal_connect(app->fps_combo, "changed", G_CALLBACK(fps_changed), app);
+    g_signal_connect(app->desktop_combo, "changed", G_CALLBACK(desktop_mode_changed), app);
     grid_row(GTK_GRID(grid), 0, "Screen brightness", app->brightness);
     gtk_grid_attach(GTK_GRID(grid), app->brightness_value, 1, 1, 1, 1);
     grid_row(GTK_GRID(grid), 2, "Stream bitrate", app->bitrate);
@@ -1085,8 +1122,9 @@ static GtkWidget *display_frame(App *app) {
     gtk_grid_attach(GTK_GRID(grid), app->crf_value, 1, 5, 1, 1);
     grid_row(GTK_GRID(grid), 6, "Capture backend", app->capture_backend);
     grid_row(GTK_GRID(grid), 7, "Frame rate", app->fps_combo);
-    gtk_grid_attach(GTK_GRID(grid), app->microphone, 0, 8, 2, 1);
-    gtk_grid_attach(GTK_GRID(grid), app->volume, 0, 9, 2, 1);
+    grid_row(GTK_GRID(grid), 8, "Desktop resolution", app->desktop_combo);
+    gtk_grid_attach(GTK_GRID(grid), app->microphone, 0, 9, 2, 1);
+    gtk_grid_attach(GTK_GRID(grid), app->volume, 0, 10, 2, 1);
     gtk_container_add(GTK_CONTAINER(frame), grid);
     return frame;
 }
@@ -1285,6 +1323,7 @@ static void app_activate(GtkApplication *application, gpointer data) {
     app->pad_brightness = -1;
     app->kbps = 0;
     app->fps = defaults.fps;
+    app->desktop_res = defaults.desktop_res;
     app->camera_announce_enabled = defaults.camera_announce;
     app->camera_preview_enabled = defaults.camera_preview;
     g_strlcpy(app->camera_device_path, defaults.camera_device,

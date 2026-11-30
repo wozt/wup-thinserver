@@ -295,6 +295,8 @@ static char *make_response(control_t *control, gboolean ok, const char *message,
         json_builder_add_int_value(b, control->settings->crf);
         json_builder_set_member_name(b, "fps");
         json_builder_add_int_value(b, control->settings->fps);
+        json_builder_set_member_name(b, "desktop_res");
+        json_builder_add_int_value(b, control->settings->desktop_res);
         json_builder_set_member_name(b, "capture_backend");
         json_builder_add_int_value(b, control->settings->capture_backend);
         json_builder_end_object(b);
@@ -493,6 +495,23 @@ static char *handle_request(control_t *control, const char *data, gssize length)
             candidate.fps = fps;
         }
         candidate.custom_quality = 1;
+    } else if (!strcmp(op, "set_display_mode")) {
+        /* KMS desktop resolution (1280x720 / 854x480). The pad stream
+           stays 480p: capture scales the desktop into it. Applied live
+           by flipping the CRTC mode and rebuilding the capture
+           pipeline; the setting is persisted for the next session. */
+        JsonNode *node = json_object_get_member(request, "mode");
+        if (!node || !JSON_NODE_HOLDS_VALUE(node) ||
+            json_node_get_value_type(node) != G_TYPE_INT64) {
+            g_object_unref(parser);
+            return make_response(control, FALSE, "mode must be an integer", FALSE);
+        }
+        int mode = (int)json_node_get_int(node);
+        if (mode != 720 && mode != 480) {
+            g_object_unref(parser);
+            return make_response(control, FALSE, "mode must be 720 or 480", FALSE);
+        }
+        candidate.desktop_res = mode;
     } else if (!strcmp(op, "set_capture_backend")) {
         /* Capture backend (0 MIT-SHM, 1 GetImage, 2 KMS CPU, 3 KMS EGL).
            Applied live: the capture pipeline is torn down and rebuilt
@@ -541,6 +560,8 @@ static char *handle_request(control_t *control, const char *data, gssize length)
     *control->settings = candidate;
     if (!strcmp(op, "set_capture_backend"))
         server_restart_capture(control->server);  /* rebuild pipeline live */
+    else if (!strcmp(op, "set_display_mode"))
+        server_set_desktop_mode(control->server, candidate.desktop_res);
     else if (!strcmp(op, "set_pad_brightness") || !strcmp(op, "set_camera") ||
         !strcmp(op, "set_quality"))
         server_sync_settings(control->server);   /* no input reload: held buttons stay down */
@@ -551,6 +572,7 @@ static char *handle_request(control_t *control, const char *data, gssize length)
         !strcmp(op, "set_pad_brightness") ? "pad brightness updated" :
         !strcmp(op, "set_camera") ? "camera settings applied" :
         !strcmp(op, "set_quality") ? "stream bitrate updated (applies on reconnect)" :
+        !strcmp(op, "set_display_mode") ? "desktop resolution updated" :
         !strcmp(op, "set_capture_backend") ? "capture backend updated" :
         "input settings applied",
         TRUE);

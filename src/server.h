@@ -26,6 +26,7 @@ void server_restart_capture(server_t *srv);  /* settings changed -> rebuild ffmp
 void server_request_reconnect(server_t *srv);/* drop pad session, re-init everything */
 void server_apply_input_keys(server_t *srv); /* keys edited -> reload keysyms */
 void server_calib_gyro(server_t *srv);      /* calibrate gyro bias (~3 s) */
+void server_set_desktop_mode(server_t *srv, int mode); /* KMS desktop 720/480 + capture rebuild */
 
 int server_state(server_t *srv);             /* SRV_* */
 const char *server_status(server_t *srv);    /* human-readable status */

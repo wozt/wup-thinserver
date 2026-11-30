@@ -137,6 +137,83 @@ static void apply_quality_env(const settings_t *s) {
     else unsetenv("WUPSTREAM_X264");
 }
 
+/* KMS desktop mode (1280x720 / 854x480). The GamePad stream always stays
+   480p — capture scales the desktop into it — so switching the CRTC mode
+   only changes what KMS capture reads (and how much sws has to scale).
+   Same commands as provisioning/session/wup-display-mode. */
+static const char *kms_output_name(void) {
+    const char *o = getenv("WUP_KMS_OUTPUT");
+    return (o && *o) ? o : "HDMI-1";
+}
+
+static int run_capture(char *buf, size_t n, const char *cmd) {
+    FILE *f = popen(cmd, "r");
+    if (!f) return -1;
+    size_t r = fread(buf, 1, n - 1, f);
+    buf[r] = 0;
+    int st = pclose(f);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+static int desktop_mode_current(int *mode) {
+    static char out[65536];
+    if (run_capture(out, sizeof out, "xrandr --current 2>/dev/null") != 0)
+        return -1;
+    const char *o = kms_output_name();
+    size_t olen = strlen(o);
+    for (char *save = NULL, *l = strtok_r(out, "\n", &save); l;
+         l = strtok_r(NULL, "\n", &save)) {
+        if (strncmp(l, o, olen) || l[olen] != ' ') continue;
+        if (strstr(l, "1280x720")) { *mode = 720; return 0; }
+        if (strstr(l, "854x4"))   { *mode = 480; return 0; }
+        *mode = 0; return 0;
+    }
+    return -1;
+}
+
+static int apply_desktop_mode(int mode) {
+    if (mode != 720 && mode != 480) return -1;
+    int cur = 0;
+    if (desktop_mode_current(&cur) != 0 || cur == mode) return cur == mode ? 0 : -1;
+    char cmd[1024];
+    const char *o = kms_output_name();
+    if (mode == 720) {
+        snprintf(cmd, sizeof cmd, "xrandr --output %s --mode 1280x720", o);
+    } else {
+        /* 854x480 has no standard mode: synthesize the modeline like
+           wup-display-mode (cvt first, gtf fallback). */
+        char name[64] = "", args[512] = "";
+        static const char *tools[] = { "cvt 854 480 60", "gtf 854 480 60" };
+        for (int i = 0; i < 2 && !name[0]; i++) {
+            static char buf[8192];
+            if (run_capture(buf, sizeof buf, tools[i]) != 0) continue;
+            char *p = strstr(buf, "Modeline \"");
+            if (!p) continue;
+            p += 9;
+            char *e = strchr(p, '"');
+            if (!e) continue;
+            size_t nl = (size_t)(e - p);
+            if (nl >= sizeof name) nl = sizeof name - 1;
+            memcpy(name, p, nl); name[nl] = 0;
+            char *eol = strchr(e + 1, '\n');
+            size_t al = eol ? (size_t)(eol - (e + 1)) : strlen(e + 1);
+            if (al >= sizeof args) al = sizeof args - 1;
+            memcpy(args, e + 1, al); args[al] = 0;
+        }
+        if (!name[0]) { fprintf(stderr, "[display] cvt/gtf unavailable\n"); return -1; }
+        snprintf(cmd, sizeof cmd,
+            "xrandr --newmode %s %s 2>/dev/null; "
+            "xrandr --addmode %s %s 2>/dev/null; "
+            "xrandr --output %s --mode %s",
+            name, args, o, name, o, name);
+    }
+    int rc = system(cmd);
+    fprintf(stderr, "[display] desktop mode -> %s (%s)\n",
+            mode == 720 ? "1280x720" : "854x480",
+            rc == 0 ? "ok" : "xrandr failed");
+    return rc;
+}
+
 /* static 854x480 BGRA test frame for "gamepad only" mode (no capture) */
 /* WUP_V914_GAMEPAD_LOCALE: UTF-8 text layout with font fallback and wrapping.
  * Called only on stream start or settings/language changes, NOT per video frame. */
@@ -307,6 +384,7 @@ static void *server_thread(void *arg) {
     static unsigned char frame[FW * FH * 4];
     static int16_t audio_buf[2048 * 2];
     static int16_t mic_buf[2048];
+    int applied_desktop_res = 0;   /* last KMS desktop mode applied */
 
     while (srv->running) {
         /* Refresh once per session. No reading the UI-owned settings here. */
@@ -325,6 +403,13 @@ static void *server_thread(void *arg) {
         set_status(srv, "looking for GamePad...");
 
         apply_quality_env(s);
+        /* KMS sessions only: Xvfb/X11 modes are fixed and xrandr would
+           just fail. Applied once per distinct value; live changes go
+           through server_set_desktop_mode. */
+        if (s->capture_backend >= 2 && s->desktop_res != applied_desktop_res) {
+            if (apply_desktop_mode(s->desktop_res) == 0)
+                applied_desktop_res = s->desktop_res;
+        }
         wupstream *pad = wupstream_open_port(s->pad_ip[0] ? s->pad_ip : NULL,
             s->listen_port, s->listen_address[0] ? s->listen_address : NULL, 8000);
         if (!pad) {
@@ -830,6 +915,15 @@ void server_calib_gyro(server_t *srv) {
     pthread_mutex_lock(&srv->mtx);
     srv->calib_gyro = 1;
     pthread_mutex_unlock(&srv->mtx);
+}
+
+/* Live desktop-mode switch (control socket): flip the CRTC mode now and
+   rebuild the capture pipeline so KMS capture re-reads the new mode.
+   The pad stream stays 480p either way. */
+void server_set_desktop_mode(server_t *srv, int mode) {
+    server_sync_settings(srv);
+    if (apply_desktop_mode(mode) == 0)
+        server_restart_capture(srv);
 }
 
 int server_state(server_t *srv) { return get_state(srv); }
