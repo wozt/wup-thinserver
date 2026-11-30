@@ -54,6 +54,7 @@ typedef struct {
     GtkWidget *gyro_mode, *gyro_sens, *left_mode, *right_mode, *brightness;
     GtkWidget *brightness_value, *left_keys_box, *right_keys_box;
     GtkWidget *bitrate, *bitrate_value;
+    GtkWidget *capture_backend;
     GtkWidget *stick_entries[8];
     GtkWidget *microphone, *volume;
     GtkWidget *camera_announce, *camera_preview, *camera_device;
@@ -63,6 +64,7 @@ typedef struct {
     int audio_pad_to_pc, pad_volume_controls_pc;
     int pad_brightness;      /* -1 auto, 1..6 discrete levels */
     int kbps;                /* stream bitrate cap, 0 = encoder default */
+    int capture_backend_id; /* 0 MIT-SHM, 1 GetImage, 2 KMS CPU, 3 KMS EGL */
     int camera_announce_enabled, camera_preview_enabled;
     char camera_device_path[128];
     char camera_preview_path[256];
@@ -289,6 +291,7 @@ static void widgets_from_config(App *app) {
     snprintf(kbps_text, sizeof kbps_text, "%d kbps%s", kbps,
              app->kbps == 0 ? " (auto)" : "");
     gtk_label_set_text(GTK_LABEL(app->bitrate_value), kbps_text);
+    gtk_combo_box_set_active(GTK_COMBO_BOX(app->capture_backend), app->capture_backend_id);
     app->loading = FALSE;
 }
 
@@ -314,6 +317,8 @@ static gboolean load_current(App *app, gboolean quiet) {
         if (app->pad_brightness < -1 || app->pad_brightness > 6) app->pad_brightness = -1;
         app->kbps = (int)json_object_get_int_member_with_default(config, "kbps", 0);
         if (app->kbps < 0 || app->kbps > 50000) app->kbps = 0;
+        app->capture_backend_id = (int)json_object_get_int_member_with_default(config, "capture_backend", 0);
+        if (app->capture_backend_id < 0 || app->capture_backend_id > 3) app->capture_backend_id = 0;
         app->camera_announce_enabled = json_object_get_boolean_member_with_default(
             config, "camera_announce", FALSE);
         app->camera_preview_enabled = json_object_get_boolean_member_with_default(
@@ -927,6 +932,31 @@ static void bitrate_changed(GtkRange *range, gpointer data) {
     app->bitrate_flush = g_timeout_add(400, bitrate_flush, app);
 }
 
+/* Capture backend: applied live through the control socket — the daemon
+   persists it and rebuilds the capture pipeline immediately (no reconnect
+   needed). KMS backends capture the DRM scanout instead of the X11
+   framebuffer. */
+static void capture_backend_changed(GtkComboBox *combo, gpointer data) {
+    App *app = data;
+    if (app->loading) return;
+    int backend = gtk_combo_box_get_active(combo);
+    if (backend < 0 || backend == app->capture_backend_id) return;
+    char request[128];
+    snprintf(request, sizeof request,
+        "{\"op\":\"set_capture_backend\",\"backend\":%d}", backend);
+    GError *error = NULL;
+    char *reply = ipc_request(request, &error);
+    if (!reply) {
+        set_status(app, error->message, TRUE);
+        g_clear_error(&error);
+        gtk_combo_box_set_active(combo, app->capture_backend_id);
+        return;
+    }
+    g_free(reply);
+    app->capture_backend_id = backend;
+    set_status(app, "Capture backend updated — pipeline restarted", FALSE);
+}
+
 static GtkWidget *display_frame(App *app) {
     GtkWidget *frame = frame_new("video-display-symbolic", "Display & audio");
     GtkWidget *grid = gtk_grid_new(); gtk_grid_set_row_spacing(GTK_GRID(grid), 3); gtk_grid_set_column_spacing(GTK_GRID(grid), 6);
@@ -948,15 +978,25 @@ static GtkWidget *display_frame(App *app) {
     gtk_widget_set_halign(app->bitrate_value, GTK_ALIGN_START);
     app->microphone = check_wrapped("Forward GamePad microphone");
     app->volume = check_wrapped("Physical volume slider controls session audio");
+    static const char *backends[] = {
+        "X11 MIT-SHM", "X11 GetImage", "KMS scanout (CPU)", "KMS scanout (GPU/EGL)"
+    };
+    app->capture_backend = combo_text(backends, G_N_ELEMENTS(backends));
+    gtk_widget_set_tooltip_text(app->capture_backend,
+        "Screen capture path. X11 backends grab the X11 framebuffer; KMS "
+        "backends read the DRM scanout directly (GPU-accelerated, needs "
+        "the wup-kms-helper capability). Applies immediately.");
     gtk_widget_set_hexpand(grid, TRUE);
     g_signal_connect(app->brightness, "value-changed", G_CALLBACK(brightness_changed), app);
     g_signal_connect(app->bitrate, "value-changed", G_CALLBACK(bitrate_changed), app);
+    g_signal_connect(app->capture_backend, "changed", G_CALLBACK(capture_backend_changed), app);
     grid_row(GTK_GRID(grid), 0, "Screen brightness", app->brightness);
     gtk_grid_attach(GTK_GRID(grid), app->brightness_value, 1, 1, 1, 1);
     grid_row(GTK_GRID(grid), 2, "Stream bitrate", app->bitrate);
     gtk_grid_attach(GTK_GRID(grid), app->bitrate_value, 1, 3, 1, 1);
-    gtk_grid_attach(GTK_GRID(grid), app->microphone, 0, 4, 2, 1);
-    gtk_grid_attach(GTK_GRID(grid), app->volume, 0, 5, 2, 1);
+    grid_row(GTK_GRID(grid), 4, "Capture backend", app->capture_backend);
+    gtk_grid_attach(GTK_GRID(grid), app->microphone, 0, 5, 2, 1);
+    gtk_grid_attach(GTK_GRID(grid), app->volume, 0, 6, 2, 1);
     gtk_container_add(GTK_CONTAINER(frame), grid);
     return frame;
 }

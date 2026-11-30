@@ -293,6 +293,8 @@ static char *make_response(control_t *control, gboolean ok, const char *message,
         json_builder_add_int_value(b, control->settings->kbps);
         json_builder_set_member_name(b, "crf");
         json_builder_add_int_value(b, control->settings->crf);
+        json_builder_set_member_name(b, "capture_backend");
+        json_builder_add_int_value(b, control->settings->capture_backend);
         json_builder_end_object(b);
     }
     json_builder_set_member_name(b, "state"); json_builder_begin_object(b);
@@ -459,6 +461,23 @@ static char *handle_request(control_t *control, const char *data, gssize length)
         }
         candidate.kbps = kbps;
         candidate.custom_quality = 1;
+    } else if (!strcmp(op, "set_capture_backend")) {
+        /* Capture backend (0 MIT-SHM, 1 GetImage, 2 KMS CPU, 3 KMS EGL).
+           Applied live: the capture pipeline is torn down and rebuilt
+           with the new backend on the next capture cycle. */
+        JsonNode *node = json_object_get_member(request, "backend");
+        if (!node || !JSON_NODE_HOLDS_VALUE(node) ||
+            json_node_get_value_type(node) != G_TYPE_INT64) {
+            g_object_unref(parser);
+            return make_response(control, FALSE, "backend must be an integer", FALSE);
+        }
+        int backend = (int)json_node_get_int(node);
+        if (backend < 0 || backend > 3) {
+            g_object_unref(parser);
+            return make_response(control, FALSE,
+                "backend must be 0..3", FALSE);
+        }
+        candidate.capture_backend = backend;
     } else {
         g_object_unref(parser);
         return make_response(control, FALSE, "unknown operation", FALSE);
@@ -488,7 +507,9 @@ static char *handle_request(control_t *control, const char *data, gssize length)
         g_clear_error(&error); g_object_unref(parser); return reply;
     }
     *control->settings = candidate;
-    if (!strcmp(op, "set_pad_brightness") || !strcmp(op, "set_camera") ||
+    if (!strcmp(op, "set_capture_backend"))
+        server_restart_capture(control->server);  /* rebuild pipeline live */
+    else if (!strcmp(op, "set_pad_brightness") || !strcmp(op, "set_camera") ||
         !strcmp(op, "set_quality"))
         server_sync_settings(control->server);   /* no input reload: held buttons stay down */
     else
@@ -498,6 +519,7 @@ static char *handle_request(control_t *control, const char *data, gssize length)
         !strcmp(op, "set_pad_brightness") ? "pad brightness updated" :
         !strcmp(op, "set_camera") ? "camera settings applied" :
         !strcmp(op, "set_quality") ? "stream bitrate updated (applies on reconnect)" :
+        !strcmp(op, "set_capture_backend") ? "capture backend updated" :
         "input settings applied",
         TRUE);
     g_object_unref(parser);

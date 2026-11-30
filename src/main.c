@@ -27,6 +27,7 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <syslog.h>
 
 static const char *prog = "wup-thinserver";
@@ -55,11 +56,28 @@ static void usage(FILE *f) {
         prog);
 }
 
+/* mkdir -p for the config directory: native installs run the daemon in the
+ * user's session where ~/.config/wup-thinserver may not exist yet. */
+static void make_parent_dirs(const char *path) {
+    char tmp[600];
+    size_t len = strlen(path);
+    if (len >= sizeof tmp) return;
+    memcpy(tmp, path, len + 1);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = 0;
+            mkdir(tmp, 0700);
+            *p = '/';
+        }
+    }
+}
+
 /* refuse to run twice: flock on a lock file next to the config */
 static int acquire_instance_lock(const char *cfgpath) {
     char path[600];
     const char *slash = strrchr(cfgpath, '/');
     if (slash) {
+        make_parent_dirs(cfgpath);
         size_t dlen = (size_t)(slash - cfgpath) + 1;
         if (dlen >= sizeof path) dlen = sizeof path - 1;
         memcpy(path, cfgpath, dlen);
