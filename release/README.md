@@ -37,11 +37,11 @@ sudo apt install ./wup-thinserver_<ver>_arm64.deb
 3. Connect the GamePad (same Wi-Fi network); it appears in the connection
    menu.
 
-The headless systemd unit (`wup-thinserver.service`) is installed but
-**disabled** on desktop systems so it never competes with your session.
-To run the virtual-desktop appliance instead, enable it manually:
-`sudo systemctl enable --now wup-thinserver.service` and remove the
-autostart file (`/etc/xdg/autostart/wup-thinserver.desktop`).
+The headless systemd unit (`wup-thinserver.service`) ships disabled on
+desktop systems so it never competes with your session. The `.deb` does
+not pull the virtual-desktop stack — for a headless appliance install use
+the **zip bundle** instead (`sudo ./install.sh` on a `multi-user.target`
+system installs Xvfb/XFCE and creates the locked `wup` service account).
 
 ### X11 vs Wayland
 
@@ -61,19 +61,21 @@ autostart file (`/etc/xdg/autostart/wup-thinserver.desktop`).
 ```sh
 unzip wup-thinserver-<ver>-<arch>.zip
 cd wup-thinserver-<ver>-<arch>
-sudo ./install.sh                 # add --password, --port N, --desktop WxH
+sudo ./install.sh                 # add --port N, --desktop WxH (headless)
 ```
 
 Requires a Debian 13 (trixie) systemd system on amd64 or arm64 with
-network access; the installer pulls the desktop session packages via APT,
-creates the `wup` account and picks the run mode from
+network access. The installer never changes the root password and never
+creates passworded or sudo-capable accounts; it picks the run mode from
 `systemctl get-default`:
 
-- **`graphical.target`** (desktop): installs the XDG autostart entry —
-  the daemon streams the user's existing X11 session (see above).
-- **`multi-user.target`** (headless): enables `wup-thinserver.service` —
-  Xvfb + XFCE + PulseAudio null sink + Onboard + the daemon as the
-  unprivileged `wup` user, started at boot.
+- **`graphical.target`** (desktop): installs only the runtime libraries
+  plus small session helpers, adds the XDG autostart entry — the daemon
+  streams the user's existing X11 session (see above). No extra account.
+- **`multi-user.target`** (headless): installs the streamed-desktop stack
+  (Xvfb + XFCE + PulseAudio + Onboard + Firefox ESR) and enables
+  `wup-thinserver.service` as the locked, unprivileged `wup` service
+  account (no password, no sudo), started at boot.
 
 ## Debian package (.deb)
 
@@ -81,10 +83,15 @@ creates the `wup` account and picks the run mode from
 sudo apt install ./wup-thinserver_<ver>_<arch>.deb
 ```
 
-APT resolves the full dependency set (XFCE session, PulseAudio, Onboard,
-Firefox ESR, codecs, `libcap2-bin` for the KMS helper). The postinst
-creates the `wup`/`wup` account, writes the baseline settings file and
-applies the same graphical-vs-headless logic as the zip installer.
+Depends covers the application runtime plus the small session-helper set
+(`onboard`, `pactl`, `xrandr`, codecs, `libcap2-bin` for the KMS helper) —
+it does **not** pull the XFCE/Xvfb/Firefox desktop stack. The postinst
+only grants `cap_sys_admin` on the KMS helper (with ownership/mode
+checks) and applies the same graphical-vs-headless logic as the zip
+installer: on `graphical.target` the unit stays disabled and the XDG
+autostart entry streams the session; on headless systems the unit is
+enabled only when the desktop stack is already installed (install it
+separately, or use the zip installer which pulls it via APT).
 Same options afterwards: `systemctl edit wup-thinserver` for drop-in
 overrides.
 

@@ -105,8 +105,12 @@ performance measurement, native install, Raspberry Pi).
 - [~] **In progress:** WUP ThinClient PC feasibility, automated laboratory,
   Raspberry Pi OS Desktop support via the ARM64 `.deb`.
 - [x] **Native provisioning:** `provisioning/` shared package/session
-  sources, `scripts/install-native.sh` (idempotent, `wup` user,
-  systemd unit), Dockerfile slimmed to reuse them.
+  sources, `scripts/install-native.sh` (idempotent; graphical installs
+  create no account at all, headless installs create a locked `wup`
+  service account with no password/sudo), Dockerfile slimmed to reuse
+  them. Native installs never change the root password or existing
+  accounts; the `wup`/`wup` + `root`/`wup` baseline is Docker-container
+  only.
 - [x] **ARM64 cross-build:** `scripts/build-arm64.sh` + meson cross file;
   aarch64 ELF binaries verified under qemu-user.
 - [x] **Native packages:** zip bundle, `.deb` and AppImage for amd64 and

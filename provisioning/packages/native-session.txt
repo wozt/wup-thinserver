@@ -1,0 +1,28 @@
+# Session helpers for graphical (session-attach) installs: the daemon runs
+# inside the user's existing desktop, so only the small set of tools ThinServer
+# itself invokes is needed. The heavy streamed-desktop stack (Xvfb, XFCE,
+# Firefox, VLC, ...) lives in desktop.txt and is installed ONLY for headless
+# appliance installs — never on a Desktop system.
+
+# pactl sink-volume control used by the daemon
+pulseaudio-utils
+# xdpyinfo, xrandr
+x11-utils
+# xset (DPMS keep-awake on KMS scanout)
+x11-xserver-utils
+# xwd diagnostics
+x11-apps
+# on-screen keyboard (GamePad X-button toggle) + accessibility plumbing
+onboard
+at-spi2-core
+gsettings-desktop-schemas
+gir1.2-atspi-2.0
+# settings migration + GTK settings app helpers
+python3
+python3-gi
+gir1.2-gtk-3.0
+libglib2.0-bin
+# xdg-open and friends
+xdg-utils
+# dbus-launch when no session bus is inherited
+dbus-x11

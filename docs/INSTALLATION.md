@@ -136,9 +136,9 @@ number. The Gamepad and camera overlays can be combined by passing all three
 Compose files. An unrelated webcam is rejected even if it is accidentally
 mapped because its V4L2 card label will not match `Wii U GamePad Camera`.
 
-For a native install, load the same loopback module and grant the `wup` user
-write access through the host's normal `video` group/device policy. Preview
-alone needs no loopback module.
+For a native install, load the same loopback module and grant the account
+ThinServer runs as write access through the host's normal `video`
+group/device policy. Preview alone needs no loopback module.
 
 ### Installing extra packages
 
@@ -233,20 +233,22 @@ Two artifacts, same installer:
 - **zip bundle** — `unzip` then `sudo ./install.sh`
   (`scripts/package-native.sh` / `scripts/install-native.sh --prebuilt`)
 
-`scripts/install-native.sh` performs an idempotent native install:
+`scripts/install-native.sh` performs an idempotent native install. It is a
+plain application install: **it never changes the root password and never
+creates or modifies user accounts with passwords or sudo.**
 
 - installs `wup-thinserver`, `wup-thinserver-settings`,
   `wup-thin-entrypoint` and helper scripts into `/usr/local`,
-- creates the dedicated unprivileged `wup` user (home `/home/wup`),
-- installs the same package set and desktop provisioning used by the
-  Docker image (`provisioning/packages/*.txt`,
-  `provisioning/session/entrypoint.sh`),
-- installs `packaging/systemd/wup-thinserver.service`,
-- adds a desktop launcher/icon,
-- never touches the host user's existing desktop or X session settings.
+- installs the runtime libraries plus a small session-helper set
+  (`provisioning/packages/runtime.txt` + `native-session.txt`),
+- grants `cap_sys_admin=ep` on `wup-kms-helper` (guarded: only when the
+  binary is root-owned and not group/other-writable),
+- sets up the run mode described below,
+- never touches the host user's existing desktop, session or X settings.
 
-Baseline accounts are `wup`/`wup` (sudo member) and `root`/`wup`; pass
-`--password` to set a different password for `wup` interactively.
+The headless streamed-desktop stack (`desktop.txt`: Xvfb, XFCE, Firefox,
+VLC, ...) is installed **only** for headless appliance installs — never
+on a Desktop system.
 
 ### Two run modes (auto-detected)
 
@@ -258,9 +260,7 @@ regular Debian desktop):
 - `/etc/xdg/autostart/wup-thinserver.desktop` is installed: at login the
   daemon starts **inside the user's graphical session** and streams *that*
   screen — the session's own apps, panel, wallpaper. No Xvfb, no XFCE
-  stack, no second desktop.
-- `wup-thinserver.service` (the headless appliance) is installed but
-  **disabled** so the two never fight over the UDP port.
+  stack, no second desktop, no extra account.
 - The daemon reads `~/.config/wup-thinserver/settings.json` of the
   *logged-in user*; defaults apply when absent. Configure with
   `wup-thinserver-settings` (applications menu) or by editing the file.
@@ -269,13 +269,16 @@ regular Debian desktop):
 
 **Headless mode — `multi-user.target`** (server, VM, appliance):
 
-- `wup-thinserver.service` is enabled and started at boot: Xvfb + XFCE +
-  PulseAudio null sink + Onboard + the streaming daemon, all as the
-  unprivileged `wup` user. No monitor or login manager required.
+- The streamed-desktop stack is installed and `wup-thinserver.service`
+  is enabled at boot: Xvfb + XFCE + PulseAudio null sink + Onboard + the
+  streaming daemon. No monitor or login manager required.
+- The session runs as `wup`, a **locked service account** created only
+  if missing: no password (cannot log in), no sudo membership. It exists
+  purely so systemd has an unprivileged uid to run the desktop as.
 
 ```sh
 sudo ./install.sh                 # or: sudo apt install ./wup-thinserver_*.deb
-sudo ./install.sh --help          # all options (--desktop, --port, --password, ...)
+sudo ./install.sh --help          # all options (--desktop, --port, ...)
 sudo ./install.sh --uninstall     # remove (keeps /home/wup unless --remove-user)
 ```
 
@@ -307,9 +310,11 @@ Wayland session — labwc — which ThinServer does **not** support).
   `cap_sys_admin=ep` by the package (`libcap2-bin` is a declared
   dependency).
 - Do **not** let ThinServer modify the system's graphics or network
-  configuration — it doesn't. The KMS helpers (`wup-xorg.service`,
-  `xorg.conf.headless`, `wup-display-mode`) ship for the headless-appliance
-  path and are only used when you opt into `WUP_SESSION=kms` yourself.
+  configuration — it doesn't. The optional KMS session kit
+  (`wup-xorg.service`, `xorg.conf.headless`, `wup-display-mode`, fallback
+  EDID) is installed under `/usr/local/share/wup-thinserver/kms-session/`
+  and is only used when you opt into `WUP_SESSION=kms` yourself; on a
+  normal desktop session it is never touched.
 
 ## Security notes
 

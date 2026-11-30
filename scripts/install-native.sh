@@ -1,33 +1,47 @@
 #!/usr/bin/env bash
 # install-native.sh — idempotent native installer for WUP ThinServer.
 #
-# Supports Debian 13 on amd64 and arm64. Installs the daemon, the GTK
-# Settings application, the streamed-desktop session (Xvfb + XFCE +
-# PulseAudio null sink + Onboard + Firefox ESR), a dedicated unprivileged
-# `wup` user, and a systemd unit that brings the whole appliance up at
-# boot with no physical display or login screen.
+# Supports Debian 13 on amd64 and arm64. ThinServer is installed as a
+# regular Linux application: the daemon, the GTK Settings app and the
+# session helpers land in /usr/local via meson (or a staged --prebuilt
+# tree). It NEVER changes the root password and NEVER modifies existing
+# accounts.
 #
-# The streamed desktop never runs on the host's own display and never
-# touches the host's graphical session.
+# Two run modes, picked automatically from the system default target:
+#
+#   graphical.target (Desktop installs, e.g. Raspberry Pi OS Desktop)
+#       Installs only the runtime libraries plus the small session-helper
+#       set (native-session.txt: onboard, pactl, xrandr, ...). An XDG
+#       autostart entry runs the daemon inside the user's own graphical
+#       session (X11 only — see docs/INSTALLATION.md for Wayland) and it
+#       streams THAT screen. No extra user, no systemd appliance, no
+#       desktop stack is installed.
+#
+#   multi-user.target (headless installs)
+#       Installs the streamed-desktop stack (desktop.txt: Xvfb + XFCE +
+#       PulseAudio null sink + Onboard + Firefox ESR) and enables
+#       wup-thinserver.service, which runs the private desktop as the
+#       unprivileged `wup` account. That account is created LOCKED (no
+#       password, no sudo) — it exists only so systemd has a uid to run
+#       the session as; it is not a login account.
 #
 # Usage:
 #   sudo scripts/install-native.sh [options]
 #   sudo scripts/install-native.sh --uninstall
 #
 # Options:
-#   --desktop WxH       virtual display resolution (default 1280x720)
-#   --keyboard LAYOUT   X11 keyboard layout (default us)
-#   --port N            UDP listen port for the daemon (default: keep config)
+#   --desktop WxH       virtual display resolution, headless mode
+#                       (default 1280x720)
+#   --keyboard LAYOUT   X11 keyboard layout, headless mode (default us)
+#   --port N            UDP listen port for the daemon (headless mode;
+#                       default: keep config)
 #   --hostname NAME     set the system hostname (explicit opt-in only)
-#   --password          prompt for a custom `wup` password (baseline is
-#                       wup/wup with sudo; root password is also `wup`)
 #   --prebuilt DIR      install from a staged usr/local tree instead of
-#                       compiling (used by image builders)
+#                       compiling (used by the zip bundle)
 #   --skip-packages     packages are already installed; valid only
 #                       together with --prebuilt
 #   --no-start          install everything but do not enable/start the unit
-#                       (on graphical.target installs the session autostart
-#                       entry is still installed)
+#                       (headless mode only)
 #   --uninstall         remove the installation (keeps /home/wup by default)
 #   --remove-user       with --uninstall: also delete the wup account
 set -euo pipefail
@@ -38,25 +52,25 @@ UNIT_SRC="$ROOT/packaging/systemd/wup-thinserver.service"
 UNIT_DST=/etc/systemd/system/wup-thinserver.service
 DROPIN_DIR=/etc/systemd/system/wup-thinserver.service.d
 DROPIN="$DROPIN_DIR/10-wup.conf"
+AUTOSTART_DST=/etc/xdg/autostart/wup-thinserver.desktop
 WUP_USER=wup
 WUP_HOME=/home/$WUP_USER
 WUP_CONFIG_DIR="$WUP_HOME/.config/wup-thinserver"
 WUP_CONFIG="$WUP_CONFIG_DIR/settings.json"
 
-DESKTOP="1280x720"; KEYBOARD="us"; PORT=""; HOSTNAME=""; PASSWORD=0
+DESKTOP="1280x720"; KEYBOARD="us"; PORT=""; HOSTNAME=""
 PREBUILT=""; SKIP_PACKAGES=0; NO_START=0; UNINSTALL=0; REMOVE_USER=0
 while [ $# -gt 0 ]; do case "$1" in
     --desktop) DESKTOP="$2"; shift 2;;
     --keyboard) KEYBOARD="$2"; shift 2;;
     --port) PORT="$2"; shift 2;;
     --hostname) HOSTNAME="$2"; shift 2;;
-    --password) PASSWORD=1; shift;;
     --prebuilt) PREBUILT="$2"; shift 2;;
     --skip-packages) SKIP_PACKAGES=1; shift;;
     --no-start) NO_START=1; shift;;
     --uninstall) UNINSTALL=1; shift;;
     --remove-user) REMOVE_USER=1; shift;;
-    -h|--help) sed -n '2,30p' "$0"; exit 0;;
+    -h|--help) sed -n '2,55p' "$0"; exit 0;;
     *) echo "unknown option $1" >&2; exit 2;;
 esac; done
 
@@ -72,12 +86,15 @@ die() { printf '\033[1;31m[install-native] ERROR:\033[0m %s\n' "$*" >&2; exit 1;
 ARCH="$(dpkg --print-architecture 2>/dev/null || uname -m)"
 case "$ARCH" in amd64|arm64) ;; *) die "unsupported architecture: $ARCH";; esac
 
-pkgs() { grep -vE '^\s*(#|$)' "$1"; }
+GRAPHICAL=0
+[ "$(systemctl get-default 2>/dev/null)" = "graphical.target" ] && GRAPHICAL=1
+
+pkgs() { sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$1" | grep -v '^$'; }
 
 # ---------- uninstall ---------------------------------------------------------
 if [ "$UNINSTALL" = 1 ]; then
     systemctl disable --now wup-thinserver.service 2>/dev/null || true
-    rm -f "$UNIT_DST"; rm -rf "$DROPIN_DIR"
+    rm -f "$UNIT_DST" "$AUTOSTART_DST"; rm -rf "$DROPIN_DIR"
     systemctl daemon-reload 2>/dev/null || true
     if [ -d "$ROOT/build" ] && command -v meson >/dev/null; then
         meson uninstall -C "$ROOT/build" 2>/dev/null || true
@@ -94,55 +111,57 @@ if [ "$UNINSTALL" = 1 ]; then
     if [ "$REMOVE_USER" = 1 ]; then
         userdel -r "$WUP_USER" 2>/dev/null || die "could not remove $WUP_USER"
         log "removed user $WUP_USER"
-    else
-        log "kept user $WUP_USER and $WUP_HOME"
+    elif [ -d "$WUP_HOME" ]; then
+        log "kept $WUP_USER and $WUP_HOME"
     fi
     log "uninstalled (package removal is left to the administrator)"
     exit 0
 fi
 
 # ---------- packages ------------------------------------------------------------
+# Graphical installs get the app runtime + the small session-helper set.
+# The streamed-desktop stack (Xvfb/XFCE/Firefox/VLC/...) is reserved for
+# headless appliance installs and is never pulled onto a Desktop system.
 if [ "$SKIP_PACKAGES" = 1 ]; then
-    log "using packages resolved by the image builder (arch: $ARCH)"
+    log "using packages resolved by the bundle (arch: $ARCH)"
 else
-    log "installing packages (arch: $ARCH)"
+    log "installing packages (arch: $ARCH, mode: $([ "$GRAPHICAL" = 1 ] && echo desktop || echo headless))"
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
-    apt-get install -y -qq $(pkgs "$PKGDIR/runtime.txt") $(pkgs "$PKGDIR/desktop.txt")
+    if [ "$GRAPHICAL" = 1 ]; then
+        apt-get install -y -qq $(pkgs "$PKGDIR/runtime.txt") \
+            $(pkgs "$PKGDIR/native-session.txt")
+    else
+        apt-get install -y -qq $(pkgs "$PKGDIR/runtime.txt") \
+            $(pkgs "$PKGDIR/desktop.txt")
+    fi
     if [ -z "$PREBUILT" ]; then
         apt-get install -y -qq $(pkgs "$PKGDIR/build.txt")
     fi
 fi
 command -v meson >/dev/null || [ -n "$PREBUILT" ] || die "meson missing after package install"
 
-# ---------- account ---------------------------------------------------------------
-if ! id "$WUP_USER" >/dev/null 2>&1; then
+# ---------- account (headless appliance only) ------------------------------------
+# The headless unit needs a uid to run the private desktop as. The account
+# is created with NO password (locked for login) and NO sudo: it is a
+# service identity, not a user account. Desktop installs never create it.
+if [ "$GRAPHICAL" = 0 ] && ! id "$WUP_USER" >/dev/null 2>&1; then
     useradd -m -s /bin/bash "$WUP_USER"
-    log "created user $WUP_USER ($WUP_HOME)"
-else
+    log "created locked service account $WUP_USER ($WUP_HOME)"
+elif [ "$GRAPHICAL" = 0 ]; then
     log "user $WUP_USER already exists"
 fi
-mkdir -p "$WUP_CONFIG_DIR"
-# .config itself must belong to the desktop user: xfconfd/xfce4-session run
-# as that user and fail silently (black screen, no WM/panel) when the
-# directory is root-owned — mkdir -p above creates it as root on fresh
-# images. Only the directory itself is chowned, not its whole content.
-chown "$WUP_USER:$WUP_USER" "$WUP_HOME/.config"
-chown -R "$WUP_USER:$WUP_USER" "$WUP_CONFIG_DIR"
-
-# Baseline appliance accounts: wup/wup in sudo, root/wup.
-# --password overrides the wup password interactively below.
-printf '%s:wup\nroot:wup\n' "$WUP_USER" | chpasswd
-usermod -aG sudo "$WUP_USER"
-
-if [ "$PASSWORD" = 1 ]; then
-    read -rsp "Password for $WUP_USER: " PW1; echo
-    read -rsp "Confirm: " PW2; echo
-    [ "$PW1" = "$PW2" ] || die "passwords differ"
-    [ -n "$PW1" ] || die "empty password refused"
-    printf '%s:%s\n' "$WUP_USER" "$PW1" | chpasswd
-    unset PW1 PW2
-    log "password set for $WUP_USER"
+if [ "$GRAPHICAL" = 0 ]; then
+    mkdir -p "$WUP_CONFIG_DIR"
+    # .config itself must belong to the desktop user: xfconfd/xfce4-session
+    # run as that user and fail silently (black screen, no WM/panel) when
+    # the directory is root-owned. Only the directory itself is chowned,
+    # not its whole content.
+    chown "$WUP_USER:$WUP_USER" "$WUP_HOME/.config"
+    chown -R "$WUP_USER:$WUP_USER" "$WUP_CONFIG_DIR"
+    mkdir -p /tmp/pulse-runtime /tmp/xdg-runtime
+    chmod 700 /tmp/pulse-runtime /tmp/xdg-runtime
+    chown "$WUP_USER:$WUP_USER" /tmp/pulse-runtime /tmp/xdg-runtime
 fi
 
 # ---------- build / install ---------------------------------------------------------
@@ -172,17 +191,15 @@ if [ -f "$KMS_HELPER" ] && command -v setcap >/dev/null 2>&1; then
         || log "warning: setcap failed on wup-kms-helper"
 fi
 
-# ---------- session state dirs -------------------------------------------------------
-mkdir -p /tmp/pulse-runtime /tmp/xdg-runtime
-chmod 700 /tmp/pulse-runtime /tmp/xdg-runtime
-chown "$WUP_USER:$WUP_USER" /tmp/pulse-runtime /tmp/xdg-runtime
-
-# ---------- daemon settings -----------------------------------------------------------
-if [ ! -f "$WUP_CONFIG" ]; then
+# ---------- daemon settings (headless appliance only) ----------------------------------
+# On desktop installs the daemon uses the invoking user's own
+# ~/.config/wup-thinserver/settings.json and creates it with defaults on
+# first run — nothing to provision here.
+if [ "$GRAPHICAL" = 0 ] && [ ! -f "$WUP_CONFIG" ]; then
     cp /usr/local/share/wup-thinserver/settings.example.json "$WUP_CONFIG"
     chown "$WUP_USER:$WUP_USER" "$WUP_CONFIG"
 fi
-if [ -n "$PORT" ]; then
+if [ "$GRAPHICAL" = 0 ] && [ -n "$PORT" ]; then
     python3 - "$WUP_CONFIG" "$PORT" <<'PY'
 import json, sys
 path, port = sys.argv[1], int(sys.argv[2])
@@ -194,43 +211,40 @@ PY
     log "settings updated (listen_port=$PORT)"
 fi
 
-# ---------- systemd ---------------------------------------------------------------------
-install -m 644 "$UNIT_SRC" "$UNIT_DST"
-# Desktop installs stream the user's own graphical session via XDG autostart
-# (X11 only) instead of the headless Xvfb appliance.
-if [ "$(systemctl get-default 2>/dev/null)" = "graphical.target" ]; then
+# ---------- systemd / session autostart --------------------------------------------------
+if [ "$GRAPHICAL" = 1 ]; then
+    # Stream the user's own session: XDG autostart entry, X11 only. The
+    # headless unit stays on disk but disabled — it cannot run anyway
+    # without the desktop.txt stack, which graphical installs skip.
     install -D -m 644 "$ROOT/packaging/xdg/wup-thinserver.desktop" \
-        /etc/xdg/autostart/wup-thinserver.desktop
-    log "graphical session detected: daemon will autostart in the user session"
-fi
-mkdir -p "$DROPIN_DIR"
-{
-    echo "# managed by scripts/install-native.sh — do not edit"
-    echo "[Service]"
-    echo "Environment=DESKTOP_WIDTH=${DESKTOP%x*}"
-    echo "Environment=DESKTOP_HEIGHT=${DESKTOP#*x}"
-    echo "Environment=KEYBOARD_LAYOUT=${KEYBOARD}"
-    echo "Environment=WUP_THIN_CONFIG=${WUP_CONFIG}"
-} > "$DROPIN"
-chmod 644 "$DROPIN"
-GRAPHICAL=0
-[ "$(systemctl get-default 2>/dev/null)" = "graphical.target" ] && GRAPHICAL=1
-if [ "$NO_START" = 0 ] && [ "$GRAPHICAL" = 0 ]; then
-    systemctl daemon-reload
-    systemctl enable --now wup-thinserver.service
-    log "wup-thinserver.service enabled and started"
-elif [ "$GRAPHICAL" = 1 ]; then
-    # Headless unit stays installed but disabled: the daemon autostarts in
-    # the graphical user session via /etc/xdg/autostart instead.
-    systemctl daemon-reload
-    systemctl disable wup-thinserver.service 2>/dev/null || true
-    log "graphical session detected: unit disabled, session autostart installed"
+        "$AUTOSTART_DST"
+    systemctl disable --now wup-thinserver.service 2>/dev/null || true
+    rm -f "$UNIT_DST"; rm -rf "$DROPIN_DIR"
+    systemctl daemon-reload 2>/dev/null || true
+    log "desktop session detected: autostart entry installed (X11 session required)"
 else
-    # Offline/chroot installs have no running systemd manager. `enable` only
-    # creates the wanted symlink and is therefore safe offline; daemon-reload
-    # and start belong to the first real boot.
-    systemctl enable wup-thinserver.service
-    log "wup-thinserver.service enabled (not started: --no-start)"
+    install -m 644 "$UNIT_SRC" "$UNIT_DST"
+    mkdir -p "$DROPIN_DIR"
+    {
+        echo "# managed by scripts/install-native.sh — do not edit"
+        echo "[Service]"
+        echo "Environment=DESKTOP_WIDTH=${DESKTOP%x*}"
+        echo "Environment=DESKTOP_HEIGHT=${DESKTOP#*x}"
+        echo "Environment=KEYBOARD_LAYOUT=${KEYBOARD}"
+        echo "Environment=WUP_THIN_CONFIG=${WUP_CONFIG}"
+    } > "$DROPIN"
+    chmod 644 "$DROPIN"
+    if [ "$NO_START" = 0 ]; then
+        systemctl daemon-reload
+        systemctl enable --now wup-thinserver.service
+        log "wup-thinserver.service enabled and started"
+    else
+        # Offline/chroot installs have no running systemd manager. `enable`
+        # only creates the wanted symlink and is therefore safe offline;
+        # daemon-reload and start belong to the first real boot.
+        systemctl enable wup-thinserver.service
+        log "wup-thinserver.service enabled (not started: --no-start)"
+    fi
 fi
 
 # ---------- hostname (explicit opt-in only) ----------------------------------------------

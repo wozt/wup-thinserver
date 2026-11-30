@@ -142,9 +142,14 @@ jobs:
               apt-get update -qq
               apt-get install -y -qq $(grep -v "^#" provisioning/packages/build.txt | grep -v "^$") \
                 zip dpkg-dev file curl ca-certificates \
-                libgdk-pixbuf2.0-bin librsvg2-common
+                libgdk-pixbuf2.0-bin librsvg2-common \
+                xvfb x11-utils libsdl2-dev
               export PATH="/usr/sbin:/sbin:$PATH"
               mkdir -p build/dist
+              # Meson test suite must pass before any package is produced.
+              meson setup build --buildtype=release -Dsettings_app=enabled
+              meson compile -C build -j"$(nproc)"
+              meson test -C build --print-errorlogs
               scripts/package-native.sh "$DEB_ARCH" "$TAG" build/dist
               scripts/package-deb.sh    "$DEB_ARCH" "$TAG" build/dist
               case "$(uname -m)" in aarch64) LDARCH=aarch64 ;; *) LDARCH=x86_64 ;; esac
