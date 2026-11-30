@@ -19,8 +19,8 @@
 #include <string.h>
 #include <unistd.h>
 
-#define FW 854
-#define FH 480
+#define FW_MAX 1920
+#define FH_MAX 1088
 
 #define CAP_MAX_FAILS 8        /* ffmpeg restart attempts before giving up on capture */
 #define SESSION_CAP_TRIES 30   /* capture_start attempts per pad session (~1 min) */
@@ -118,6 +118,8 @@ static void apply_quality_env(const settings_t *s) {
     setenv("WUPSTREAM_CRF", v, 1);
     snprintf(v, sizeof v, "%d", s->kbps > 0 ? s->kbps : 10000);
     setenv("WUPSTREAM_KBPS", v, 1);
+    snprintf(v, sizeof v, "%dx%d", s->stream_w, s->stream_h);
+    setenv("WUPSTREAM_RES", v, 1);
     /* low latency: libwupstream already presets veryfast+zerolatency;
        we additionally force no B-frames and zero lookahead explicitly */
     char x264[224] = "";
@@ -146,7 +148,7 @@ static void wup_gamepad_test_text(cairo_t *cr, const char *message,
     PangoLayout *layout = pango_cairo_create_layout(cr);
     PangoFontDescription *desc = pango_font_description_from_string(font);
     pango_layout_set_font_description(layout, desc);
-    pango_layout_set_width(layout, (FW - 48) * PANGO_SCALE);
+    pango_layout_set_width(layout, (wup_stream_w - 48) * PANGO_SCALE);
     pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
     pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
     pango_layout_set_text(layout, message, -1);
@@ -165,9 +167,9 @@ static void build_test_frame(unsigned char *frame, const char *language_id) {
     wup_i18n_t *tr = wup_i18n_new(language_id);
     const char *title = wup_i18n_lookup(tr, "GAMEPAD ONLY MODE");
     const char *subtitle = wup_i18n_lookup(tr, "no capture - inputs & sensors active");
-    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, FW, FH);
+    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, wup_stream_w, wup_stream_h);
     if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
-        memset(frame, 0, (size_t)FW * FH * 4);
+        memset(frame, 0, (size_t)wup_stream_w * wup_stream_h * 4);
         cairo_surface_destroy(surf);
         wup_i18n_free(tr);
         return;
@@ -175,17 +177,17 @@ static void build_test_frame(unsigned char *frame, const char *language_id) {
     cairo_t *cr = cairo_create(surf);
     cairo_set_source_rgb(cr, 0.07, 0.08, 0.12);
     cairo_paint(cr);
-    wup_gamepad_test_text(cr, title, "Sans Bold 40", FH / 2.0 - 35,
+    wup_gamepad_test_text(cr, title, "Sans Bold 40", wup_stream_h / 2.0 - 35,
                           0.35, 0.75, 1.0);
-    wup_gamepad_test_text(cr, subtitle, "Sans 22", FH / 2.0 + 35,
+    wup_gamepad_test_text(cr, subtitle, "Sans 22", wup_stream_h / 2.0 + 35,
                           0.65, 0.65, 0.72);
     cairo_destroy(cr);
     cairo_surface_flush(surf);
     int stride = cairo_image_surface_get_stride(surf);
     const unsigned char *data = cairo_image_surface_get_data(surf);
-    for (int y = 0; y < FH; y++)
-        memcpy(frame + (size_t)y * FW * 4,
-               data + (size_t)y * stride, (size_t)FW * 4);
+    for (int y = 0; y < wup_stream_h; y++)
+        memcpy(frame + (size_t)y * wup_stream_w * 4,
+               data + (size_t)y * stride, (size_t)wup_stream_w * 4);
     cairo_surface_destroy(surf);
     wup_i18n_free(tr);
 }
@@ -304,7 +306,7 @@ static void *server_thread(void *arg) {
     settings_t active_settings;
     settings_t *s = &active_settings;
     unsigned long seen_generation = 0;
-    static unsigned char frame[FW * FH * 4];
+    static unsigned char frame[FW_MAX * FH_MAX * 4];
     static int16_t audio_buf[2048 * 2];
     static int16_t mic_buf[2048];
 
@@ -325,6 +327,8 @@ static void *server_thread(void *arg) {
         set_status(srv, "looking for GamePad...");
 
         apply_quality_env(s);
+        wup_stream_w = s->stream_w;               /* capture-less modes too */
+        wup_stream_h = s->stream_h;
         wupstream *pad = wupstream_open_port(s->pad_ip[0] ? s->pad_ip : NULL,
             s->listen_port, s->listen_address[0] ? s->listen_address : NULL, 8000);
         if (!pad) {
@@ -356,11 +360,11 @@ static void *server_thread(void *arg) {
         int static_ok = 0;
         if (s->gamepad_only) {
             /* Honor Black screen before the FIRST encoded frame. */
-            if (s->gamepad_only_black) memset(frame, 0, (size_t)FW * FH * 4);
+            if (s->gamepad_only_black) memset(frame, 0, (size_t)wup_stream_w * wup_stream_h * 4);
             else build_test_frame(frame, s->language_id);
             static_ok = 1;
         } else if (region_is_cleared(s)) {
-            memset(frame, 0, FW * FH * 4);
+            memset(frame, 0, wup_stream_w * wup_stream_h * 4);
             set_status(srv, "region cleared: black screen");
         } else if (capture_start_retry(&cap, s, srv) == 0)
             cap_ok = 1;
@@ -509,7 +513,7 @@ static void *server_thread(void *arg) {
                     capture_stop(&cap); cap_ok = 0;
                 }
                 if (!static_ok) {
-                    if (s->gamepad_only_black) memset(frame, 0, FW * FH * 4);
+                    if (s->gamepad_only_black) memset(frame, 0, wup_stream_w * wup_stream_h * 4);
                     else build_test_frame(frame, s->language_id);
                     static_ok = 1;
                 }
@@ -520,7 +524,7 @@ static void *server_thread(void *arg) {
                     if (cap_async) { capture_async_free(cap_async); cap_async = NULL; }
                     capture_stop(&cap); cap_ok = 0;
                 }
-                memset(frame, 0, FW * FH * 4);
+                memset(frame, 0, wup_stream_w * wup_stream_h * 4);
                 static_ok = 0;
                 cap_fails = 0;
             } else {
@@ -590,7 +594,8 @@ static void *server_thread(void *arg) {
                     sample_fresh++;
                     capture_target_rect(&cap, &map_x, &map_y, &map_w, &map_h);
                 }
-                frame_i420 = cap.capture_backend == 3 && wup_kms_i420_enabled();
+                frame_i420 = cap.capture_backend == 3 && wup_kms_i420_enabled() &&
+                             !(wup_stream_w & 1) && wup_stream_h % 4 == 0;
                 cap_fails = 0;
             }
 
@@ -650,7 +655,7 @@ static void *server_thread(void *arg) {
             if (submit_frame) {
             double frame_beg = v98_clock();
             if ((frame_i420 ? wupstream_frame_i420(pad, frame_pixels) :
-                 wupstream_frame(pad, frame_pixels, FW * 4, WUPSTREAM_BGRA)) != 0) {
+                 wupstream_frame(pad, frame_pixels, wup_stream_w * 4, WUPSTREAM_BGRA)) != 0) {
                 lost = 1; break;
             }
             double frame_end = v98_clock();

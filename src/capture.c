@@ -16,8 +16,10 @@
 #include <X11/Xlib-xcb.h>
 #include <X11/extensions/Xfixes.h>
 
-#define FW 854
-#define FH 480
+/* Stream resolution in pixels, set from settings at capture_start (and by
+   the server for capture-less modes). Defaults to the GamePad-native size. */
+int wup_stream_w = 854;
+int wup_stream_h = 480;
 
 /* WUP_V912_CAPTURE_OPTIMIZATION: monotonic stages, per successful grab. */
 static double capture_seconds(void) {
@@ -32,21 +34,21 @@ static void aspect_geom(int sw, int sh, int aspect,
                         int *tw, int *th, int *ox, int *oy) {
     *ox = *oy = 0;
     if (aspect == ASPECT_STRETCH) {
-        *tw = FW; *th = FH;
+        *tw = wup_stream_w; *th = wup_stream_h;
         return;
     }
-    double sx = (double)FW / sw, sy = (double)FH / sh;
+    double sx = (double)wup_stream_w / sw, sy = (double)wup_stream_h / sh;
     if (aspect == ASPECT_LETTERBOX) {
         double k = sx < sy ? sx : sy;
         *tw = (int)(sw * k); *th = (int)(sh * k);
-        if (*tw > FW) *tw = FW;
-        if (*th > FH) *th = FH;
-        *ox = (FW - *tw) / 2; *oy = (FH - *th) / 2;
+        if (*tw > wup_stream_w) *tw = wup_stream_w;
+        if (*th > wup_stream_h) *th = wup_stream_h;
+        *ox = (wup_stream_w - *tw) / 2; *oy = (wup_stream_h - *th) / 2;
     } else {
         double k = sx > sy ? sx : sy;
         *tw = (int)(sw * k + 0.5); *th = (int)(sh * k + 0.5);
-        if (*tw < FW) *tw = FW;
-        if (*th < FH) *th = FH;
+        if (*tw < wup_stream_w) *tw = wup_stream_w;
+        if (*th < wup_stream_h) *th = wup_stream_h;
     }
 }
 
@@ -177,8 +179,8 @@ static void composite_cursor(capture_t *c, unsigned char *out) {
     int cursor_y = ci->y - ci->yhot - origin_y;
     int base_x = c->out_x, base_y = c->out_y;
     if (c->aspect == ASPECT_CROP) {
-        base_x -= (c->tmp_w - FW) / 2;
-        base_y -= (c->tmp_h - FH) / 2;
+        base_x -= (c->tmp_w - wup_stream_w) / 2;
+        base_y -= (c->tmp_h - wup_stream_h) / 2;
     }
 
     int x0 = base_x + (int)((long long)cursor_x * c->tmp_w / c->src_w);
@@ -189,8 +191,8 @@ static void composite_cursor(capture_t *c, unsigned char *out) {
                               c->src_h - 1) / c->src_h);
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
-    if (x1 > FW) x1 = FW;
-    if (y1 > FH) y1 = FH;
+    if (x1 > wup_stream_w) x1 = wup_stream_w;
+    if (y1 > wup_stream_h) y1 = wup_stream_h;
 
     for (int y = y0; y < y1; y++) {
         int sy = (int)((long long)(y - base_y) * c->src_h / c->tmp_h) - cursor_y;
@@ -201,7 +203,7 @@ static void composite_cursor(capture_t *c, unsigned char *out) {
             uint32_t pixel = (uint32_t)ci->pixels[(size_t)sy * ci->width + sx];
             unsigned int alpha = pixel >> 24;
             if (!alpha) continue;
-            unsigned char *dst = out + ((size_t)y * FW + x) * 4;
+            unsigned char *dst = out + ((size_t)y * wup_stream_w + x) * 4;
             for (int channel = 0; channel < 3; channel++) {
                 unsigned int cursor = (pixel >> (channel * 8)) & 0xff;
                 unsigned int mixed = cursor + (dst[channel] * (255 - alpha) + 127) / 255;
@@ -216,6 +218,8 @@ static void composite_cursor(capture_t *c, unsigned char *out) {
 
 int capture_start(capture_t *c, const settings_t *s) {
     memset(c, 0, sizeof *c);
+    wup_stream_w = s->stream_w > 0 ? s->stream_w : 854;
+    wup_stream_h = s->stream_h > 0 ? s->stream_h : 480;
     c->aspect = s->aspect;
     c->capture_backend = s->capture_backend;
     c->cursor_visible = s->cursor_visible;
@@ -295,7 +299,7 @@ int capture_grab(capture_t *c, unsigned char *out) {
     if (c->capture_backend == 3) {
         int tw, th, ox, oy;
         aspect_geom(c->src_w, c->src_h, c->aspect, &tw, &th, &ox, &oy);
-        if (c->aspect == ASPECT_CROP) { ox = -(tw-FW)/2; oy = -(th-FH)/2; }
+        if (c->aspect == ASPECT_CROP) { ox = -(tw-wup_stream_w)/2; oy = -(th-wup_stream_h)/2; }
         int ret = wup_kms_egl(c->kms, out, ox, oy, tw, th);
         c->last_x11_ms = (capture_seconds()-x11_beg)*1000.0;
         c->last_scale_ms = 0;
@@ -367,22 +371,22 @@ int capture_grab(capture_t *c, unsigned char *out) {
     /* sws_scale supports destination row pitch; direct output avoids
      * copying every 854x480 row from an intermediate image. */
     if (c->aspect == ASPECT_LETTERBOX)
-        memset(out, 0, (size_t)FW * FH * 4);
+        memset(out, 0, (size_t)wup_stream_w * wup_stream_h * 4);
     uint8_t *dst = c->aspect == ASPECT_CROP ? c->tmp :
-                   out + ((size_t)c->out_y * FW + c->out_x) * 4;
+                   out + ((size_t)c->out_y * wup_stream_w + c->out_x) * 4;
     uint8_t *dst_planes[4] = { dst, NULL, NULL, NULL };
-    int dst_strides[4] = { (c->aspect == ASPECT_CROP ? c->tmp_w : FW) * 4, 0, 0, 0 };
+    int dst_strides[4] = { (c->aspect == ASPECT_CROP ? c->tmp_w : wup_stream_w) * 4, 0, 0, 0 };
     int scaled = sws_scale(c->sws, (const uint8_t *const *)src_planes, src_strides,
                            0, c->src_h, dst_planes, dst_strides);
     free(xcb_img);
     if (c->capture_backend == 2) wup_kms_release(c->kms);
     if (scaled != c->tmp_h) return -1;
     if (c->aspect == ASPECT_CROP) {
-        int sx = (c->tmp_w - FW) / 2, sy = (c->tmp_h - FH) / 2;
-        for (int y = 0; y < FH; y++)
-            memcpy(out + (size_t)y * FW * 4,
+        int sx = (c->tmp_w - wup_stream_w) / 2, sy = (c->tmp_h - wup_stream_h) / 2;
+        for (int y = 0; y < wup_stream_h; y++)
+            memcpy(out + (size_t)y * wup_stream_w * 4,
                    c->tmp + ((size_t)(sy + y) * c->tmp_w + sx) * 4,
-                   (size_t)FW * 4);
+                   (size_t)wup_stream_w * 4);
     }
     composite_cursor(c, out);
     c->last_scale_ms = (capture_seconds() - scale_beg) * 1000.0;

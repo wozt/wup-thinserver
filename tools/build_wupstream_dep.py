@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 UPSTREAM_URL = "https://github.com/wozt/wup-stream.git"
-UPSTREAM_COMMIT = "026f849d6a5b1fa60b99b364ac869f0a4d67449a"
+UPSTREAM_COMMIT = "584607bce03b36d54ad23b67bcedd9d21f27cacb"
 
 
 def run(command, *, cwd=None):
@@ -67,8 +67,8 @@ int wupstream_frame_i420(wupstream *w, const uint8_t *pixels) {
     if (w->gone) { pthread_mutex_unlock(&w->mu); return -1; }
     const uint8_t *src = pixels;
     for (int i = 0; i < 3; ++i) {
-        int width = i ? WUPSTREAM_W / 2 : WUPSTREAM_W;
-        int height = i ? WUPSTREAM_H / 2 : WUPSTREAM_H;
+        int width = i ? w->width / 2 : w->width;
+        int height = i ? w->height / 2 : w->height;
         for (int y = 0; y < height; ++y)
             memcpy(w->pic.img.plane[i] + y * w->pic.img.i_stride[i],
                    src + y * width, width);

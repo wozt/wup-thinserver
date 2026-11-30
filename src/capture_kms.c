@@ -23,8 +23,8 @@
 #include <spawn.h>
 #include <signal.h>
 #include "kms_wire.h"
-#define FW 854
-#define FH 480
+/* Stream output resolution, set by capture_start/server from settings. */
+extern int wup_stream_w, wup_stream_h;
 struct wup_kms {
     int fd, sw, sh, x, y, w, h, gpu;
     uint32_t crtc;
@@ -41,6 +41,7 @@ struct wup_kms {
     EGLSurface surface;
     GLuint program, texture, fbo, color;
     GLuint yuv_program, yuv_fbo, yuv_color;
+    int yuv_cw, yuv_ch; /* packed-I420 pixel grid: (W/2) x (3H/4) */
     /* Cached scanout imports: the CRTC alternates between a small set of
      * framebuffers; keeping one EGLImage+texture per fb_id avoids the
      * per-frame import/destroy churn entirely. */
@@ -147,7 +148,8 @@ static GLuint shader(GLenum kind,const char *source) {
     if(!ok){ char log[512]={0}; glGetShaderInfoLog(s,sizeof log,NULL,log); fprintf(stderr,"KMS shader: %s\n",log); glDeleteShader(s); return 0; }
     return s;
 }
-/* Packed I420: 854*480*3/2 bytes = 427*360 RGBA pixels.
+/* Packed I420: W*H*3/2 bytes = (W/2)*(3H/4) RGBA pixels (needs W even,
+ * H divisible by 4; the RGB path is used otherwise).
  * The first pass preserves the existing BGRA scaling and letterbox exactly.
  * The second pass reproduces libwupstream's integer BT.601 conversion.
  * Fragment highp is required for exact linear byte indices. */
@@ -155,23 +157,31 @@ int wup_kms_i420_enabled(void) {
     const char *v = getenv("WUP_KMS_RGB");
     return !v || strcmp(v, "1");
 }
+static int yuv_dims_ok(void) {
+    return (wup_stream_w & 1) == 0 && wup_stream_h % 4 == 0;
+}
 static int yuv_setup(wup_kms_t *k) {
-    static const char vs[] = "attribute vec2 pos; void main(){gl_Position=vec4(pos,0.,1.);}";
-    static const char fs[] =
+    int W = wup_stream_w, H = wup_stream_h;
+    long long ysz = (long long)W * H, csz = ysz / 4;
+    int cw = W / 2, ch = H * 3 / 4;
+    char fs[2048];
+    snprintf(fs, sizeof fs,
         "precision highp float; uniform sampler2D image;"
         "float sample_byte(float i){"
-        "float plane=0.; float w=854.; float q=i;"
-        "if(i>=409920.){plane=1.; w=427.; q=i-409920.;}"
-        "if(i>=512400.){plane=2.; q=i-512400.;}"
+        "float plane=0.; float w=%d.; float q=i;"
+        "if(i>=%lld.){plane=1.; w=%d.; q=i-%lld.;}"
+        "if(i>=%lld.){plane=2.; q=i-%lld.;}"
         "float y=floor(q/w); float x=q-y*w;"
         "if(plane>0.){x*=2.;y*=2.;}"
-        "vec3 rgb=floor(texture2D(image,(vec2(x,y)+0.5)/vec2(854.,480.)).bgr*255.+0.5);"
+        "vec3 rgb=floor(texture2D(image,(vec2(x,y)+0.5)/vec2(%d.,%d.)).bgr*255.+0.5);"
         "float n=dot(rgb,vec3(66.,129.,25.)); float bias=16.;"
         "if(plane==1.){n=dot(rgb,vec3(-38.,-74.,112.));bias=128.;}"
         "if(plane==2.){n=dot(rgb,vec3(112.,-94.,-18.));bias=128.;}"
         "return (floor((n+128.)/256.)+bias)/255.;}"
-        "void main(){float i=(floor(gl_FragCoord.y)*427.+floor(gl_FragCoord.x))*4.;"
-        "gl_FragColor=vec4(sample_byte(i),sample_byte(i+1.),sample_byte(i+2.),sample_byte(i+3.));}";
+        "void main(){float i=(floor(gl_FragCoord.y)*%d.+floor(gl_FragCoord.x))*4.;"
+        "gl_FragColor=vec4(sample_byte(i),sample_byte(i+1.),sample_byte(i+2.),sample_byte(i+3.));}",
+        W, ysz, cw, ysz, ysz + csz, ysz + csz, W, H, cw);
+    static const char vs[] = "attribute vec2 pos; void main(){gl_Position=vec4(pos,0.,1.);}";
     GLuint v=shader(GL_VERTEX_SHADER,vs), f=shader(GL_FRAGMENT_SHADER,fs);
     GLint ok=0;
     if(v&&f){
@@ -182,8 +192,9 @@ static int yuv_setup(wup_kms_t *k) {
     if(v)glDeleteShader(v);
     if(f)glDeleteShader(f);
     if(!ok)return fail("I420 shader link failed (WUP_KMS_RGB=1 restores RGB)");
+    k->yuv_cw = cw; k->yuv_ch = ch;
     glGenTextures(1,&k->yuv_color);glBindTexture(GL_TEXTURE_2D,k->yuv_color);
-    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,427,360,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,cw,ch,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
     glGenFramebuffers(1,&k->yuv_fbo);glBindFramebuffer(GL_FRAMEBUFFER,k->yuv_fbo);
@@ -250,7 +261,7 @@ static int egl_setup(wup_kms_t *k) {
         if (!ok) { char log[512]={0}; glGetProgramInfoLog(k->program,sizeof log,NULL,log); fprintf(stderr,"[capture] KMS EGL link: %s\n",log); }
         glGenTextures(1,&k->texture);
         glGenTextures(1,&k->color); glBindTexture(GL_TEXTURE_2D,k->color);
-        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,FW,FH,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,wup_stream_w,wup_stream_h,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
         glGenFramebuffers(1,&k->fbo); glBindFramebuffer(GL_FRAMEBUFFER,k->fbo);
@@ -262,7 +273,7 @@ static int egl_setup(wup_kms_t *k) {
     }
     if (v) glDeleteShader(v);
     if (f) glDeleteShader(f);
-    if (ok && wup_kms_i420_enabled() && yuv_setup(k)) ok=0;
+    if (ok && wup_kms_i420_enabled() && yuv_dims_ok() && yuv_setup(k)) ok=0;
     if (!eglMakeCurrent(k->display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT)) return egl_fail("release context");
     return ok?0:fail("GLES shader, import entrypoint or FBO setup failed");
 }
@@ -462,7 +473,7 @@ int wup_kms_egl(wup_kms_t *k,unsigned char *out,int x,int y,int w,int h) {
     }
     k->slots[slot].age=++k->slot_clock;
     glBindTexture(GL_TEXTURE_2D,k->slots[slot].tex);
-    glViewport(0,0,FW,FH);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
+    glViewport(0,0,wup_stream_w,wup_stream_h);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
     glViewport(x,y,w,h);glUseProgram(k->program);
     float l=(float)k->fb_x/fb->width,r=(float)(k->fb_x+k->w)/fb->width,t=(float)k->fb_y/fb->height,b=(float)(k->fb_y+k->h)/fb->height;
     const GLfloat pos[]={-1,-1,1,-1,-1,1,1,1},uv[]={l,t,r,t,l,b,r,b};
@@ -470,7 +481,7 @@ int wup_kms_egl(wup_kms_t *k,unsigned char *out,int x,int y,int w,int h) {
     glEnableVertexAttribArray(0);glEnableVertexAttribArray(1);glDrawArrays(GL_TRIANGLE_STRIP,0,4);
     if(k->yuv_program) {
         glBindFramebuffer(GL_FRAMEBUFFER,k->yuv_fbo);
-        glViewport(0,0,427,360);glUseProgram(k->yuv_program);
+        glViewport(0,0,k->yuv_cw,k->yuv_ch);glUseProgram(k->yuv_program);
         glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,k->color);
         glDisable(GL_DITHER);
         glVertexAttribPointer(0,2,GL_FLOAT,GL_FALSE,0,pos);
@@ -480,8 +491,8 @@ int wup_kms_egl(wup_kms_t *k,unsigned char *out,int x,int y,int w,int h) {
     kms_t_draw += kms_now() - t0; t0 = kms_now();
     if(k->yuv_program) {
         glBindFramebuffer(GL_FRAMEBUFFER,k->yuv_fbo);
-        glReadPixels(0,0,427,360,GL_RGBA,GL_UNSIGNED_BYTE,out);
-    } else glReadPixels(0,0,FW,FH,GL_RGBA,GL_UNSIGNED_BYTE,out);
+        glReadPixels(0,0,k->yuv_cw,k->yuv_ch,GL_RGBA,GL_UNSIGNED_BYTE,out);
+    } else glReadPixels(0,0,wup_stream_w,wup_stream_h,GL_RGBA,GL_UNSIGNED_BYTE,out);
     kms_t_read += kms_now() - t0;
     kms_prof_flush();
     ret=glGetError()==GL_NO_ERROR?0:-1;
