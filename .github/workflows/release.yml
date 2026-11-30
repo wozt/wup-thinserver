@@ -143,7 +143,7 @@ jobs:
               apt-get install -y -qq $(grep -v "^#" provisioning/packages/build.txt | grep -v "^$") \
                 zip dpkg-dev file curl ca-certificates \
                 libgdk-pixbuf2.0-bin librsvg2-common \
-                xvfb x11-utils x11-xserver-utils libsdl2-dev
+                xvfb x11-utils x11-xserver-utils xdotool libsdl2-dev
               export PATH="/usr/sbin:/sbin:$PATH"
               mkdir -p build/dist
               # Meson test suite must pass before any package is produced.
